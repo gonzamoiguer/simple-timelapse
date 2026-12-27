@@ -4,8 +4,6 @@ A tiny screen timelapse recorder for **Windows**. Press Rec and it saves a pictu
 
 ![Simple Timelapse recording on the left, trimming the finished video on the right](screenshot.png)
 
-*Illustration of the app: its window hides itself from screen captures, so it can't be screenshotted normally.*
-
 > **Windows only.** Made for Windows 10 and 11 (64-bit). It does not run on macOS or Linux.
 
 ## Why this exists
@@ -18,6 +16,7 @@ I wanted a very simple timelapse app: choose how often to capture, press Rec, pr
 - Pause and resume at any time, and switch to another screen or window while paused
 - Makes the MP4 automatically when you press Stop, with a progress bar
 - Built-in player to watch the result and trim the start and end
+- Choose the video size: original, 4K, Full HD, vertical, square or any other
 - Follows the light or dark mode of Windows
 - Keeps its own window out of the timelapse (Windows 10 version 2004 or later)
 - One small `.exe`, nothing to install except ffmpeg
@@ -40,18 +39,27 @@ Windows may show a "Windows protected your PC" warning because the app isn't sig
 
 1. Choose the **source** (a screen or a window) and the folder to **save to**.
 2. Set **Every** (seconds between pictures) and **Playback** (video FPS). **1 h becomes** shows how much video an hour of work will give you. With the defaults, 2 seconds and 30 FPS, one hour becomes one minute.
-3. Press **Rec**. The picture gets a red frame while recording. The same button pauses and resumes; while paused you can choose another source.
-4. Press **Stop** to make the video. It then opens in the player.
-5. To trim it, drag the orange handles and press **Save trim**. This makes a new file and leaves the full video untouched.
+3. Leave **Output** on "Original", or choose the size of the video: pick one from the list, or type a height (`900`) or an exact size (`1280x720`). You can change it until you press Stop.
+4. Press **Rec**. The picture gets an orange frame while recording. The same button pauses and resumes; while paused you can choose another source.
+5. Press **Stop** to make the video. It then opens in the player.
+6. To trim it, drag the orange handles and press **Save trim**. This makes a new file and leaves the full video untouched.
 
 Player shortcuts: `←` / `→` move one frame, `I` sets the start, `O` sets the end.
 
 ### Recording a single window
 
 - The window is recorded even if other windows cover it. While it's minimized, no pictures are taken.
-- If you resize the window, or switch to another source while paused, the video uses the size of the biggest picture. The others are scaled to fit, with black bars if needed.
+- If you resize the window, or switch to another source while paused, the "Original" size is that of the biggest picture. The others are scaled to fit, with black bars if needed.
 - If the window is closed, the recording pauses so you can press Stop and make the video, or choose something else and resume.
 - Menus and dialogs that open as separate windows may not appear. Protected video shows up black.
+
+### Taking a screenshot of the app
+
+The app hides its own window from screen captures, so it doesn't appear in your timelapses. To take a screenshot of it, close it and open it from a terminal like this:
+
+```
+.\Timelapse.exe --visible
+```
 
 ### Where your files go
 
