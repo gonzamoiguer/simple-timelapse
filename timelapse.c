@@ -6,6 +6,7 @@
 #include <windowsx.h>
 #include <shlobj.h>
 #include <shellapi.h>
+#include <dwmapi.h>
 #include <stdio.h>
 #include <wchar.h>
 
@@ -25,7 +26,7 @@ typedef struct { const WCHAR *cls, *text; int id, panel, x, y, w, h; DWORD style
 static const Ctl ctls[] = {
     { L"STATIC",   L"",               ID_VIEW,    ALWAYS,  16,  16, 448, 252, SS_OWNERDRAW },
 
-    { L"STATIC",   L"Screen",         0,          SETUP,   16, 287,  88,  20, 0 },
+    { L"STATIC",   L"Record",         0,          SETUP,   16, 287,  88,  20, 0 },
     { L"COMBOBOX", L"",               ID_SCREEN,  SETUP,  108, 284, 356, 240, WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST },
     { L"STATIC",   L"Save in",        0,          SETUP,   16, 321,  88,  20, 0 },
     { L"EDIT",     L"",               ID_FOLDER,  SETUP,  108, 318, 316,  24, WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL },
@@ -59,7 +60,9 @@ static HWND win, hctl[NCTLS];
 static HFONT font;
 static int dpi = 96;
 static RECT screens[17], area;             // screens[0] = all screens together
-static int nscreens, frames, fps;
+static HWND wins[64], target;              // windows offered in the list; the one being recorded (NULL = screen)
+static int nscreens, nwins, frames, fps;
+static BOOL noSource;                      // the chosen window can't be captured right now
 static WCHAR folder[MAX_PATH], name[64], session[MAX_PATH], ffmpeg[MAX_PATH];
 static WCHAR outName[80];                  // video being written, without folder
 static HANDLE encoder;
@@ -196,17 +199,76 @@ static void viewFrame(int n) {              // shows a saved image
     redraw(ID_VIEW);
 }
 
+// ---- what to record: the list holds the screens first, then the windows ----
+static HWND chosenWindow(void) {
+    int i = (int)SendMessageW(ctl(ID_SCREEN), CB_GETCURSEL, 0, 0) - nscreens;
+    return i >= 0 && i < nwins ? wins[i] : NULL;
+}
+
+// Where a window is on screen, without its invisible borders. Fails if it can't be captured now
+static BOOL windowArea(HWND t, RECT *r) {
+    if (!IsWindowVisible(t) || IsIconic(t) || IsHungAppWindow(t)) return FALSE;
+    if (FAILED(DwmGetWindowAttribute(t, DWMWA_EXTENDED_FRAME_BOUNDS, r, sizeof *r)) && !GetWindowRect(t, r)) return FALSE;
+    return !IsRectEmpty(r);
+}
+
+static BOOL chosenArea(HWND t, RECT *r) {
+    if (t) return windowArea(t, r);
+    int i = (int)SendMessageW(ctl(ID_SCREEN), CB_GETCURSEL, 0, 0);
+    *r = screens[i > 0 && i < nscreens ? i : 0];
+    return TRUE;
+}
+
+static BOOL locked(void) {
+    HDESK d = OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
+    if (d) CloseDesktop(d);
+    return !d;
+}
+
+// Copies window t (even if other windows cover it), or the screen if t is NULL, into a w x h image.
+// r is the source on screen. A window resized while recording is scaled to fit; dst says where it ended up
+static BOOL grab(HDC mem, HDC scr, HWND t, const RECT *r, int w, int h, RECT *dst) {
+    SetRect(dst, 0, 0, w, h);
+    if (!t) return BitBlt(mem, 0, 0, w, h, scr, r->left, r->top, SRCCOPY);
+    RECT full;
+    if (locked() || !GetWindowRect(t, &full)) return FALSE;
+    int sw = r->right - r->left, sh = r->bottom - r->top;
+    HDC tmp = CreateCompatibleDC(scr);
+    HBITMAP bmp = CreateCompatibleBitmap(scr, full.right - full.left, full.bottom - full.top);
+    HGDIOBJ old = SelectObject(tmp, bmp);
+    BOOL ok = bmp && PrintWindow(t, tmp, 2);        // PW_RENDERFULLCONTENT: needed for browsers and other GPU-drawn apps
+    if (ok) {
+        int dw = w, dh = MulDiv(w, sh, sw);
+        if (dh > h) { dh = h; dw = MulDiv(h, sw, sh); }
+        if (sw == w && sh == h) { dw = w; dh = h; }
+        SetRect(dst, (w - dw) / 2, (h - dh) / 2, (w - dw) / 2 + dw, (h - dh) / 2 + dh);
+        PatBlt(mem, 0, 0, w, h, BLACKNESS);
+        SetStretchBltMode(mem, HALFTONE);
+        SetBrushOrgEx(mem, 0, 0, NULL);
+        ok = StretchBlt(mem, dst->left, dst->top, dw, dh, tmp, r->left - full.left, r->top - full.top, sw, sh, SRCCOPY);
+    }
+    SelectObject(tmp, old);
+    DeleteObject(bmp); DeleteDC(tmp);
+    return ok;
+}
+
 static void liveView(void) {
     if (state != IDLE || IsIconic(win)) return;
-    int i = (int)SendMessageW(ctl(ID_SCREEN), CB_GETCURSEL, 0, 0);
-    RECT r = screens[i > 0 ? i : 0];
-    int w = r.right - r.left, h = r.bottom - r.top;
-    HDC scr = GetDC(NULL), mem = CreateCompatibleDC(scr);
-    HBITMAP bmp = CreateCompatibleBitmap(scr, w, h);
-    HGDIOBJ old = SelectObject(mem, bmp);
-    if (bmp && BitBlt(mem, 0, 0, w, h, scr, r.left, r.top, SRCCOPY)) viewFromDC(mem, w, h);
-    SelectObject(mem, old);
-    DeleteObject(bmp); DeleteDC(mem); ReleaseDC(NULL, scr);
+    HWND t = chosenWindow();
+    RECT r, dst;
+    BOOL ok = chosenArea(t, &r);
+    if (ok) {
+        int w = r.right - r.left, h = r.bottom - r.top;
+        HDC scr = GetDC(NULL), mem = CreateCompatibleDC(scr);
+        HBITMAP bmp = CreateCompatibleBitmap(scr, w, h);
+        HGDIOBJ old = SelectObject(mem, bmp);
+        ok = bmp && grab(mem, scr, t, &r, w, h, &dst);
+        if (ok) viewFromDC(mem, w, h);
+        SelectObject(mem, old);
+        DeleteObject(bmp); DeleteDC(mem); ReleaseDC(NULL, scr);
+    }
+    noSource = t && !ok;
+    if (noSource) redraw(ID_VIEW);
 }
 
 static void fill(HDC dc, int x, int y, int w, int h, COLORREF c) {
@@ -217,8 +279,9 @@ static void fill(HDC dc, int x, int y, int w, int h, COLORREF c) {
 
 static void drawView(HDC dc, int w, int h) {
     fill(dc, 0, 0, w, h, RGB(24, 26, 30));
-    if (viewBmp) BitBlt(dc, (w - viewW) / 2, (h - viewH) / 2, viewW, viewH, viewDC, 0, 0, SRCCOPY);
-    const WCHAR *tag = state == IDLE ? L"Live preview" : state < REVIEW ? L"Last captured frame" : NULL;
+    BOOL none = state == IDLE && noSource;
+    if (viewBmp && !none) BitBlt(dc, (w - viewW) / 2, (h - viewH) / 2, viewW, viewH, viewDC, 0, 0, SRCCOPY);
+    const WCHAR *tag = none ? L"This window is minimized or closed" : state == IDLE ? L"Live preview" : state < REVIEW ? L"Last captured frame" : NULL;
     if (!tag) return;
     SIZE z;
     GetTextExtentPoint32W(dc, tag, lstrlenW(tag), &z);
@@ -414,15 +477,41 @@ static BOOL CALLBACK addScreen(HMONITOR m, HDC dc, LPRECT r, LPARAM lp) {
     return TRUE;
 }
 
-static void listScreens(const WCHAR *select) {
+// Windows you would see in the taskbar
+static BOOL CALLBACK addWindow(HWND h, LPARAM lp) {
+    WCHAR title[180], cls[32], s[200]; DWORD cloaked = 0;
+    if (nwins >= 64) return FALSE;
+    LONG ex = GetWindowLongW(h, GWL_EXSTYLE);
+    if (h == win || !IsWindowVisible(h) || (ex & WS_EX_TOOLWINDOW)) return TRUE;
+    if (GetWindow(h, GW_OWNER) && !(ex & WS_EX_APPWINDOW)) return TRUE;
+    DwmGetWindowAttribute(h, DWMWA_CLOAKED, &cloaked, sizeof cloaked);     // hidden store apps, other desktops
+    if (cloaked || !GetWindowTextW(h, title, 180)) return TRUE;
+    if (GetClassNameW(h, cls, 32) && !wcscmp(cls, L"Progman")) return TRUE; // the desktop itself
+    swprintf(s, 200, L"Window: %ls", title);
+    SendMessageW(ctl(ID_SCREEN), CB_ADDSTRING, 0, (LPARAM)s);
+    wins[nwins++] = h;
+    return TRUE;
+}
+
+// Selects window "keep" if it's still there, or else the item named "select", or else the main screen
+static void listSources(const WCHAR *select, HWND keep) {
     int x = GetSystemMetrics(SM_XVIRTUALSCREEN), y = GetSystemMetrics(SM_YVIRTUALSCREEN);
     SetRect(&screens[0], x, y, x + GetSystemMetrics(SM_CXVIRTUALSCREEN), y + GetSystemMetrics(SM_CYVIRTUALSCREEN));
-    nscreens = 1;
+    nscreens = 1; nwins = 0;
     SendMessageW(ctl(ID_SCREEN), CB_RESETCONTENT, 0, 0);
     SendMessageW(ctl(ID_SCREEN), CB_ADDSTRING, 0, (LPARAM)L"All screens");
     EnumDisplayMonitors(NULL, NULL, addScreen, 0);
+    EnumWindows(addWindow, 0);
     int i = (int)SendMessageW(ctl(ID_SCREEN), CB_FINDSTRINGEXACT, -1, (LPARAM)select);
+    for (int k = 0; k < nwins; k++) if (keep && wins[k] == keep) i = nscreens + k;
     if (i >= 0) SendMessageW(ctl(ID_SCREEN), CB_SETCURSEL, i, 0);
+}
+
+static void refreshSources(void) {
+    WCHAR s[200];
+    HWND keep = chosenWindow();
+    GetWindowTextW(ctl(ID_SCREEN), s, 200);
+    listSources(s, keep);
 }
 
 // Looks next to the .exe first, then in PATH
@@ -458,16 +547,29 @@ static void showProgress(void) {
 
 static void capture(void) {
     int w = area.right - area.left, h = area.bottom - area.top;
+    RECT r = area, dst;
+    if (target && !IsWindow(target)) {
+        KillTimer(win, TIMER_CAPTURE);
+        setState(PAUSED);
+        status(L"Paused: the window was closed. Press Stop to make the video.");
+        return;
+    }
+    if (target && !windowArea(target, &r)) {
+        status(L"Waiting: the window is minimized or not responding (%d frames)", frames);
+        return;
+    }
     HDC scr = GetDC(NULL), mem = CreateCompatibleDC(scr);
     HBITMAP bmp = CreateCompatibleBitmap(scr, w, h);
     HGDIOBJ old = SelectObject(mem, bmp);
     // Fails while the PC is locked: that frame is simply skipped
-    BOOL grabbed = bmp && BitBlt(mem, 0, 0, w, h, scr, area.left, area.top, SRCCOPY);
+    BOOL grabbed = bmp && grab(mem, scr, target, &r, w, h, &dst);
     if (grabbed) {
         CURSORINFO ci = { sizeof ci }; ICONINFO ii;
-        if (GetCursorInfo(&ci) && ci.flags == CURSOR_SHOWING && GetIconInfo(ci.hCursor, &ii)) {
-            DrawIconEx(mem, ci.ptScreenPos.x - area.left - (int)ii.xHotspot, ci.ptScreenPos.y - area.top - (int)ii.yHotspot,
-                       ci.hCursor, 0, 0, 0, NULL, DI_NORMAL);
+        if (GetCursorInfo(&ci) && ci.flags == CURSOR_SHOWING &&
+            (!target || GetAncestor(WindowFromPoint(ci.ptScreenPos), GA_ROOT) == target) && GetIconInfo(ci.hCursor, &ii)) {
+            int x = dst.left + MulDiv(ci.ptScreenPos.x - r.left, dst.right - dst.left, r.right - r.left);
+            int y = dst.top + MulDiv(ci.ptScreenPos.y - r.top, dst.bottom - dst.top, r.bottom - r.top);
+            DrawIconEx(mem, x - (int)ii.xHotspot, y - (int)ii.yHotspot, ci.hCursor, 0, 0, 0, NULL, DI_NORMAL);
             DeleteObject(ii.hbmMask);
             if (ii.hbmColor) DeleteObject(ii.hbmColor);
         }
@@ -498,6 +600,8 @@ static void resume(void) {
 
 static void start(void) {
     if (!getEvery() || !getFps()) { showEstimate(); return; }
+    target = chosenWindow();
+    if (!chosenArea(target, &area)) { status(L"That window is minimized or closed. Open it or choose another."); return; }
     if (!findFfmpeg()) {
         MessageBoxW(win, L"ffmpeg.exe was not found.\n\nPut ffmpeg.exe next to this app, or install it by running this in a terminal:\n\n"
                          L"winget install Gyan.FFmpeg\n\nthen reopen the app.", APP, MB_ICONWARNING);
@@ -513,8 +617,6 @@ static void start(void) {
         status(L"Can't create a folder there");
         return;
     }
-    int i = (int)SendMessageW(ctl(ID_SCREEN), CB_GETCURSEL, 0, 0);
-    area = screens[i > 0 ? i : 0];
     frames = 0;
     resume();
 }
@@ -636,7 +738,10 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         switch (LOWORD(w)) {
         case ID_EVERY: case ID_FPS: if (HIWORD(w) == EN_CHANGE) showEstimate(); break;
         case ID_BROWSE: browse(); break;
-        case ID_SCREEN: if (HIWORD(w) == CBN_SELCHANGE) liveView(); break;
+        case ID_SCREEN:
+            if (HIWORD(w) == CBN_DROPDOWN) refreshSources();    // windows come and go
+            if (HIWORD(w) == CBN_SELCHANGE) { showEstimate(); liveView(); }
+            break;
         case ID_PLAY: if (playProc) stopPlaying(); else play(); break;
         case ID_IN:   setTrim(FALSE); break;
         case ID_OUT:  setTrim(TRUE); break;
@@ -694,7 +799,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         SetBkColor((HDC)w, RGB(255, 255, 255));
         return (LRESULT)GetStockObject(WHITE_BRUSH);
     case WM_DISPLAYCHANGE:
-        if (state == IDLE) { WCHAR s[200]; GetWindowTextW(ctl(ID_SCREEN), s, 200); listScreens(s); liveView(); }
+        if (state == IDLE) { refreshSources(); liveView(); }
         return 0;
     case WM_DPICHANGED: {
         RECT *r = (RECT *)l;
@@ -763,7 +868,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR args, int show) {
     SendMessageW(ctl(ID_FOLDER), EM_LIMITTEXT, MAX_PATH - 1, 0);
     WCHAR last[200] = L""; DWORD n = sizeof last;
     RegGetValueW(HKEY_CURRENT_USER, REG_PATH, L"screen", RRF_RT_REG_SZ, NULL, last, &n);
-    listScreens(last);
+    listSources(last, NULL);
     loadSetting(ID_EVERY, L"every", L"2");
     loadSetting(ID_FPS, L"fps", L"30");
     loadSetting(ID_FOLDER, L"folder", def);

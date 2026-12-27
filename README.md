@@ -14,7 +14,7 @@ I wanted a very simple timelapse app: choose how often to capture, press Start, 
 
 ## Features
 
-- Records one screen or all of them, with a live preview
+- Records one screen, all of them, or a single app window, with a live preview
 - Pause and resume at any time
 - Makes the MP4 automatically when you press Stop
 - Built-in player to watch the result and trim the start and end
@@ -37,13 +37,20 @@ Windows may show a "Windows protected your PC" warning because the app isn't sig
 
 ## How to use it
 
-1. Choose the **screen** to record and the **folder** to save in.
+1. Choose what to **record** (a screen or a window) and the **folder** to save in.
 2. Set **Capture every** (seconds between pictures) and **Video FPS** (playback speed). The app shows how much video an hour of work will give you. With the defaults, 2 seconds and 30 FPS, one hour becomes one minute.
 3. Press **Start**. The same button pauses and resumes.
 4. Press **Stop** to make the video. It then opens in the player.
 5. To trim it, drag the blue handles and press **Save trimmed**. This makes a new file and leaves the full video untouched.
 
 Player shortcuts: `←` / `→` move one frame, `I` sets the start, `O` sets the end.
+
+### Recording a single window
+
+- The window is recorded even if other windows cover it. While it's minimized, no pictures are taken.
+- The video keeps the size the window had when you pressed Start. If you resize it later, the picture is scaled to fit, with black bars if needed.
+- If the window is closed, the recording pauses so you can press Stop and make the video.
+- Menus and dialogs that open as separate windows may not appear. Protected video shows up black.
 
 ### Where your files go
 
