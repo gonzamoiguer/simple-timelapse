@@ -39,7 +39,7 @@ Windows may show a "Windows protected your PC" warning because the app isn't sig
 
 1. Choose the **source** (a screen or a window) and the folder to **save to**.
 2. Set **Every** (seconds between pictures) and **Playback** (video FPS). **1 h becomes** shows how much video an hour of work will give you. With the defaults, 2 seconds and 30 FPS, one hour becomes one minute.
-3. Leave **Output** on "Original", or choose the size of the video: pick one from the list, or type a height (`900`) or an exact size (`1280x720`). You can change it until you press Stop.
+3. Leave **Output** on "Original", or choose the size of the video. **Custom** lets you type the width and height; leave one empty to keep the shape of the picture. You can change it until you press Stop.
 4. Press **Rec**. The picture gets an orange frame while recording. The same button pauses and resumes; while paused you can choose another source.
 5. Press **Stop** to make the video. It then opens in the player.
 6. To trim it, drag the orange handles and press **Save trim**. This makes a new file and leaves the full video untouched.

@@ -17,10 +17,11 @@
 #define JPG_QUALITY 95
 #define WM_FRAME   (WM_APP + 1)       // a decoded video frame, from the player thread
 #define WM_PLAYEND (WM_APP + 2)
+#define WM_TYPESIZE (WM_APP + 3)      // "Custom" was chosen: go to its boxes
 
 enum { ID_EVERY = 101, ID_FPS, ID_SCREEN, ID_FOLDER, ID_BROWSE, ID_MAIN, ID_STOP, ID_OPEN, ID_STATUS,
        ID_VIEW, ID_TIMELINE, ID_METER, ID_PLAY, ID_IN, ID_OUT, ID_SAVE, ID_OPEN2, ID_NEW,
-       ID_REFRESH, ID_PROGRESS, ID_SIZE };
+       ID_REFRESH, ID_PROGRESS, ID_SIZE, ID_WIDE, ID_BY, ID_HIGH };
 enum { TIMER_CAPTURE = 1, TIMER_ENCODE, TIMER_LIVE, TIMER_SEEK };
 enum { IDLE, RECORDING, PAUSED, ENCODING, REVIEW, TRIMMING } state = IDLE;
 
@@ -47,7 +48,10 @@ static const Ctl ctls[] = {
     { L"EDIT",     L"",               ID_FPS,     SETUP,  354, 418,  72,  30, WS_TABSTOP | ES_CENTER | ES_NUMBER },
     { L"STATIC",   L"FPS",            0,          SETUP,  434, 418,  30,  30, LABEL },
     { L"STATIC",   L"OUTPUT",         0,          SETUP,   16, 456,  60,  30, LABEL },
-    { L"COMBOBOX", L"",               ID_SIZE,    SETUP,   80, 456, 384, 320, WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWN | CBS_AUTOHSCROLL | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS },
+    { L"COMBOBOX", L"",               ID_SIZE,    SETUP,   80, 456, 384, 320, WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS },
+    { L"EDIT",     L"",               ID_WIDE,    SETUP,  288, 456,  78,  30, WS_TABSTOP | ES_CENTER | ES_NUMBER },     // these three only
+    { L"STATIC",   L"\u00D7",         ID_BY,      SETUP,  371, 456,  12,  30, LABEL },                                 // with "Custom"
+    { L"EDIT",     L"",               ID_HIGH,    SETUP,  386, 456,  78,  30, WS_TABSTOP | ES_CENTER | ES_NUMBER },
     { L"BUTTON",   L"REC",            ID_MAIN,    SETUP,   16, 500, 208,  44, KEY, I_RECORD },
     { L"BUTTON",   L"STOP",           ID_STOP,    SETUP,  232, 500, 112,  44, KEY, I_STOP },
     { L"BUTTON",   L"FOLDER",         ID_OPEN,    SETUP,  352, 500, 112,  44, KEY, I_FOLDER },
@@ -278,12 +282,11 @@ static void drawKey(HDC dc, int w, int h, const DRAWITEMSTRUCT *d) {
 static void drawList(HWND h, HDC dc) {
     WCHAR s[200]; RECT r;
     GetClientRect(h, &r); GetWindowTextW(h, s, 200);
-    BOOL on = IsWindowEnabled(h), typing = h == ctl(ID_SIZE);       // that one has a text field inside
-    if (typing) ExcludeClipRect(dc, S(10), (r.bottom - S(17)) / 2, r.right - S(28), (r.bottom - S(17)) / 2 + S(17));
+    BOOL on = IsWindowEnabled(h);
     int w = r.right, hh = r.bottom, m = S(4);
     fill(dc, 0, 0, w, hh, th->bg);
-    box(dc, 0, 0, w, hh, on ? th->field : th->bg, GetFocus() == h || IsChild(h, GetFocus()) ? th->dim : th->line);
-    if (!typing) write(dc, font, S(10), 0, w - S(38), hh, s, on ? th->text : th->off, DT_LEFT);
+    box(dc, 0, 0, w, hh, on ? th->field : th->bg, GetFocus() == h ? th->dim : th->line);
+    write(dc, font, S(10), 0, w - S(38), hh, s, on ? th->text : th->off, DT_LEFT);
     POINT v[3] = { { w - S(20), hh / 2 - m / 2 }, { w - S(20) + m, hh / 2 + m - m / 2 }, { w - S(20) + 2 * m, hh / 2 - m / 2 } };
     HPEN pen = CreatePen(PS_SOLID, max(S(1), 1), on ? th->dim : th->off);
     HGDIOBJ old = SelectObject(dc, pen);
@@ -331,24 +334,26 @@ static int getFps(void) {
 }
 
 // ---- output size ----
-static const WCHAR *sizes[] = { L"Original", L"2160p   4K", L"1440p   QHD", L"1080p   Full HD", L"720p   HD",
-                                L"1080x1920   Vertical", L"1080x1080   Square" };
+static const struct { const WCHAR *name; int w, h; } sizes[] = {      // 0: whatever keeps the shape
+    { L"Original", 0, 0 }, { L"4K   2160p", 0, 2160 }, { L"QHD   1440p", 0, 1440 }, { L"Full HD   1080p", 0, 1080 }, { L"HD   720p", 0, 720 },
+    { L"Vertical   1080 \u00D7 1920", 1080, 1920 }, { L"Square   1080 \u00D7 1080", 1080, 1080 }, { L"Custom", 0, 0 },
+};
+#define NSIZES ((int)(sizeof sizes / sizeof *sizes))
 
-// Turns what OUTPUT says into a size, for a picture of w x h. "Original" or nothing: the same size.
-// "1080p" or "1080": that height, keeping the shape. "1280x720": exactly that. FALSE if it makes no sense
+static int sizeIndex(void) { return max((int)SendMessageW(ctl(ID_SIZE), CB_GETCURSEL, 0, 0), 0); }
+static BOOL customSize(void) { return sizeIndex() == NSIZES - 1; }
+static BOOL isCustomCtl(int id) { return id == ID_WIDE || id == ID_BY || id == ID_HIGH; }
+
+// The video size for a picture of w x h. FALSE if the custom size makes no sense. One of its boxes can be empty
 static BOOL videoSize(int w, int h, int *vw, int *vh) {
-    WCHAR s[64], *p = s;
-    GetWindowTextW(ctl(ID_SIZE), s, 64);
-    while (*p == L' ') p++;
-    *vw = w; *vh = h;
-    if (*p && _wcsnicmp(p, L"orig", 4)) {
-        int a = (int)wcstol(p, &p, 10), b = 0;
-        while (*p == L' ') p++;
-        if (*p == L'x' || *p == L'X' || *p == L'*' || *p == 0xD7) { b = (int)wcstol(p + 1, NULL, 10); if (!b) return FALSE; }
-        if (a < 16 || a > 8192 || (b && (b < 16 || b > 8192))) return FALSE;
-        if (b) { *vw = a; *vh = b; }
-        else   { *vw = MulDiv(w, a, max(h, 1)); *vh = a; }
+    int i = sizeIndex(), a = sizes[i].w, b = sizes[i].h;
+    if (customSize()) {
+        a = GetDlgItemInt(win, ID_WIDE, NULL, FALSE); b = GetDlgItemInt(win, ID_HIGH, NULL, FALSE);
+        BOOL noA = !GetWindowTextLengthW(ctl(ID_WIDE)), noB = !GetWindowTextLengthW(ctl(ID_HIGH));
+        if ((noA && noB) || (!noA && (a < 16 || a > 8192)) || (!noB && (b < 16 || b > 8192))) return FALSE;
     }
+    *vw = a ? a : b ? MulDiv(w, b, max(h, 1)) : w;
+    *vh = b ? b : a ? MulDiv(h, a, max(w, 1)) : h;
     *vw = max(*vw & ~1, 2); *vh = max(*vh & ~1, 2);     // H.264 needs even numbers
     return TRUE;
 }
@@ -356,8 +361,18 @@ static BOOL videoSize(int w, int h, int *vw, int *vh) {
 static BOOL sizeOk(void) {
     int w, h;
     if (videoSize(16, 16, &w, &h)) return TRUE;
-    status(L"OUTPUT: type a height like 900, or a size like 1280x720");
+    status(L"Width and height must be between 16 and 8192");
     return FALSE;
+}
+
+// Shows the two boxes only with "Custom", next to a shorter list
+static void showCustom(void) {
+    BOOL on = customSize(), setup = state != REVIEW && state != TRIMMING;
+    for (size_t i = 0; i < NCTLS; i++) {
+        if (isCustomCtl(ctls[i].id)) ShowWindow(hctl[i], on && setup ? SW_SHOWNA : SW_HIDE);
+        if (ctls[i].id == ID_SIZE) SetWindowPos(hctl[i], NULL, 0, 0, S(on ? 200 : ctls[i].w), S(ctls[i].h), SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+    InvalidateRect(win, NULL, TRUE);
 }
 
 // ---- the four numbers under the picture ----
@@ -420,7 +435,7 @@ static void setState(int s) {
     state = s;
     BOOL idle = s == IDLE, choose = idle || s == PAUSED, player = s == REVIEW || s == TRIMMING;
     for (size_t i = 0; i < NCTLS; i++)
-        if (ctls[i].panel) ShowWindow(hctl[i], (ctls[i].panel == PLAYER) == player ? SW_SHOWNA : SW_HIDE);
+        if (ctls[i].panel && !isCustomCtl(ctls[i].id)) ShowWindow(hctl[i], (ctls[i].panel == PLAYER) == player ? SW_SHOWNA : SW_HIDE);
     ShowWindow(ctl(ID_PROGRESS), s == ENCODING || s == TRIMMING ? SW_SHOWNA : SW_HIDE);
     if (s == RECORDING) setButton(ID_MAIN, L"PAUSE", I_PAUSE);
     else                setButton(ID_MAIN, s == PAUSED ? L"RESUME" : L"REC", I_RECORD);
@@ -429,6 +444,8 @@ static void setState(int s) {
     EnableWindow(ctl(ID_EVERY), choose);
     EnableWindow(ctl(ID_FPS), s != ENCODING);
     EnableWindow(ctl(ID_SIZE), s != ENCODING);
+    EnableWindow(ctl(ID_WIDE), s != ENCODING);
+    EnableWindow(ctl(ID_HIGH), s != ENCODING);
     EnableWindow(ctl(ID_SCREEN), choose);
     EnableWindow(ctl(ID_REFRESH), choose);
     EnableWindow(ctl(ID_FOLDER), idle);
@@ -439,7 +456,7 @@ static void setState(int s) {
     EnableWindow(ctl(ID_SAVE), s == REVIEW && (trimIn > 0 || trimOut < frames - 1));
     SetWindowTextW(win, s == RECORDING ? L"\u25CF Recording - " APP : s == PAUSED ? L"Paused - " APP : APP);
     if (choose || s == RECORDING) SetTimer(win, TIMER_LIVE, 1000, NULL); else KillTimer(win, TIMER_LIVE);
-    InvalidateRect(win, NULL, TRUE);
+    showCustom();
     redraw(ID_VIEW);
     showMeter();
 }
@@ -857,7 +874,8 @@ static void capture(void) {
     HBITMAP bmp = CreateCompatibleBitmap(scr, w, h);
     HGDIOBJ old = SelectObject(mem, bmp);
     // Fails while the PC is locked: that frame is simply skipped
-    BOOL grabbed = bmp && grab(mem, scr, target, &r);
+    // (Another program can press Stop while we wait for the window to draw itself: then this one is too late)
+    BOOL grabbed = bmp && grab(mem, scr, target, &r) && state == RECORDING;
     if (grabbed) {
         CURSORINFO ci = { sizeof ci }; ICONINFO ii;
         if (GetCursorInfo(&ci) && ci.flags == CURSOR_SHOWING &&
@@ -1078,15 +1096,9 @@ static void layout(void) {
         if (*c->cls == L'E') { int t = S(17); x += S(10); w -= S(20); y += (h - t) / 2; h = t; }     // WM_PAINT draws a box around it
         MoveWindow(hctl[i], x, y, w, h, TRUE);
         if (*c->cls == L'C') { SendMessageW(hctl[i], CB_SETITEMHEIGHT, -1, S(30) - 6); SendMessageW(hctl[i], CB_SETITEMHEIGHT, 0, S(26)); }
-        COMBOBOXINFO ci = { sizeof ci };
-        if (c->id == ID_SIZE && GetComboBoxInfo(hctl[i], &ci)) {    // the text field inside the list
-            SendMessageW(ci.hwndItem, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, 0);
-            MoveWindow(ci.hwndItem, S(10), (S(30) - S(17)) / 2, w - S(38), S(17), TRUE);
-            if (GetFocus() != ci.hwndItem) SendMessageW(hctl[i], CB_SETEDITSEL, 0, MAKELPARAM(-1, 0));   // resizing selects the text
-        }
     }
     for (int i = 0; i < 3; i++) if (old[i]) DeleteObject(old[i]);
-    InvalidateRect(win, NULL, TRUE);
+    showCustom();
 }
 
 // Boxes around the text fields
@@ -1103,15 +1115,17 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_COMMAND:
         switch (LOWORD(w)) {
         case ID_EVERY: case ID_FPS: if (HIWORD(w) == EN_CHANGE) showEstimate();   // fall through
+        case ID_WIDE: case ID_HIGH: if (HIWORD(w) == EN_CHANGE && LOWORD(w) >= ID_WIDE) { showEstimate(); redraw(ID_VIEW); }   // fall through
         case ID_FOLDER: if (HIWORD(w) == EN_SETFOCUS || HIWORD(w) == EN_KILLFOCUS) InvalidateRect(h, NULL, FALSE); break;
         case ID_SIZE:
-            if (HIWORD(w) == CBN_SELCHANGE) {               // the text field changes later: do it now
-                WCHAR s[64];
-                SendMessageW((HWND)l, CB_GETLBTEXT, SendMessageW((HWND)l, CB_GETCURSEL, 0, 0), (LPARAM)s);
-                SetWindowTextW((HWND)l, s);
+            if (HIWORD(w) == CBN_SELCHANGE) {
+                if (customSize() && !GetWindowTextLengthW(ctl(ID_WIDE)) && !GetWindowTextLengthW(ctl(ID_HIGH))) {
+                    SetDlgItemInt(h, ID_WIDE, srcW & ~1, FALSE);    // something to start from
+                    SetDlgItemInt(h, ID_HIGH, srcH & ~1, FALSE);
+                }
+                showCustom(); showEstimate(); redraw(ID_VIEW);
             }
-            if (HIWORD(w) == CBN_SELCHANGE || HIWORD(w) == CBN_EDITCHANGE) { showEstimate(); redraw(ID_VIEW); }
-            if (HIWORD(w) == CBN_SETFOCUS || HIWORD(w) == CBN_KILLFOCUS) redraw(ID_SIZE);
+            if (HIWORD(w) == CBN_CLOSEUP) PostMessageW(h, WM_TYPESIZE, 0, 0);
             break;
         case ID_BROWSE: browse(); break;
         case ID_REFRESH: refreshSources(); liveView(); break;
@@ -1152,6 +1166,9 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         free(f);
         return 0;
     }
+    case WM_TYPESIZE:
+        if (customSize() && GetFocus() == ctl(ID_SIZE)) { SetFocus(ctl(ID_WIDE)); SendMessageW(ctl(ID_WIDE), EM_SETSEL, 0, -1); }
+        return 0;
     case WM_PLAYEND:
         if ((LONG)w == playId) stopPlaying();
         return 0;
@@ -1241,7 +1258,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_DESTROY:
         stopPlaying();
         saveSetting(ID_SCREEN, L"screen");
-        saveSetting(ID_EVERY, L"every"); saveSetting(ID_FPS, L"fps"); saveSetting(ID_SIZE, L"size"); saveSetting(ID_FOLDER, L"folder");
+        saveSetting(ID_EVERY, L"every"); saveSetting(ID_FPS, L"fps"); saveSetting(ID_SIZE, L"size"); saveSetting(ID_WIDE, L"width"); saveSetting(ID_HIGH, L"height"); saveSetting(ID_FOLDER, L"folder");
         PostQuitMessage(0);
         return 0;
     }
@@ -1273,7 +1290,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR args, int show) {
         SetWindowTheme(list, L"", L"");
         listProc = (WNDPROC)SetWindowLongPtrW(list, GWLP_WNDPROC, (LONG_PTR)flatListProc);
     }
-    for (size_t i = 0; i < sizeof sizes / sizeof *sizes; i++) SendMessageW(ctl(ID_SIZE), CB_ADDSTRING, 0, (LPARAM)sizes[i]);
+    for (int i = 0; i < NSIZES; i++) SendMessageW(ctl(ID_SIZE), CB_ADDSTRING, 0, (LPARAM)sizes[i].name);
+    SendMessageW(ctl(ID_WIDE), EM_LIMITTEXT, 4, 0); SendMessageW(ctl(ID_HIGH), EM_LIMITTEXT, 4, 0);
     setTheme();
     dpi = GetDpiForWindow(win);
     RECT r = { 0, 0, MulDiv(CLIENT_W, dpi, 96), MulDiv(CLIENT_H, dpi, 96) };
@@ -1295,7 +1313,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR args, int show) {
     listSources(last, NULL);
     loadSetting(ID_EVERY, L"every", L"2");
     loadSetting(ID_FPS, L"fps", L"30");
-    loadSetting(ID_SIZE, L"size", sizes[0]);
+    loadSetting(ID_WIDE, L"width", L""); loadSetting(ID_HIGH, L"height", L"");
+    n = sizeof last;
+    if (RegGetValueW(HKEY_CURRENT_USER, REG_PATH, L"size", RRF_RT_REG_SZ, NULL, last, &n)) *last = 0;
+    int size = *last ? (int)SendMessageW(ctl(ID_SIZE), CB_FINDSTRINGEXACT, -1, (LPARAM)last) : 0;
+    SendMessageW(ctl(ID_SIZE), CB_SETCURSEL, max(size, 0), 0);
     loadSetting(ID_FOLDER, L"folder", def);
     setState(IDLE);
     showEstimate();
