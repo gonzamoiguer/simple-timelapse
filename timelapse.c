@@ -7,57 +7,70 @@
 #include <shlobj.h>
 #include <shellapi.h>
 #include <dwmapi.h>
+#include <uxtheme.h>
 #include <stdio.h>
 #include <wchar.h>
 
 #define APP       L"Timelapse"
 #define REG_PATH  L"Software\\Timelapse"
+#define THEME_PATH L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"
 #define JPG_QUALITY 95
 #define WM_FRAME   (WM_APP + 1)       // a decoded video frame, from the player thread
 #define WM_PLAYEND (WM_APP + 2)
 
 enum { ID_EVERY = 101, ID_FPS, ID_SCREEN, ID_FOLDER, ID_BROWSE, ID_MAIN, ID_STOP, ID_OPEN, ID_STATUS,
-       ID_VIEW, ID_TIMELINE, ID_TIME, ID_RANGE, ID_PLAY, ID_IN, ID_OUT, ID_SAVE, ID_OPEN2, ID_NEW };
+       ID_VIEW, ID_TIMELINE, ID_METER, ID_PLAY, ID_IN, ID_OUT, ID_SAVE, ID_OPEN2, ID_NEW,
+       ID_REFRESH, ID_PROGRESS };
 enum { TIMER_CAPTURE = 1, TIMER_ENCODE, TIMER_LIVE, TIMER_SEEK };
 enum { IDLE, RECORDING, PAUSED, ENCODING, REVIEW, TRIMMING } state = IDLE;
 
 enum { ALWAYS, SETUP, PLAYER };            // which panel a control belongs to
-typedef struct { const WCHAR *cls, *text; int id, panel, x, y, w, h; DWORD style; } Ctl;
+enum { I_RECORD = 1, I_PLAY, I_PAUSE, I_STOP, I_START, I_END,        // drawn by drawIcon()
+       I_FOLDER = 0xED25, I_REFRESH = 0xE72C, I_SAVE = 0xE74E, I_NEW = 0xE710 };   // from the "Segoe MDL2 Assets" font
+typedef struct { const WCHAR *cls, *text; int id, panel, x, y, w, h; DWORD style; int icon; } Ctl;
+#define LABEL SS_OWNERDRAW
+#define KEY   (WS_TABSTOP | BS_OWNERDRAW)
 static const Ctl ctls[] = {
-    { L"STATIC",   L"",               ID_VIEW,    ALWAYS,  16,  16, 448, 252, SS_OWNERDRAW },
+    { L"STATIC",   L"",               ID_VIEW,    ALWAYS,   0,   0, 480, 270, SS_OWNERDRAW },
+    { L"STATIC",   L"",               ID_METER,   ALWAYS,  16, 282, 448,  44, SS_OWNERDRAW },
 
-    { L"STATIC",   L"Record",         0,          SETUP,   16, 287,  88,  20, 0 },
-    { L"COMBOBOX", L"",               ID_SCREEN,  SETUP,  108, 284, 356, 240, WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST },
-    { L"STATIC",   L"Save in",        0,          SETUP,   16, 321,  88,  20, 0 },
-    { L"EDIT",     L"",               ID_FOLDER,  SETUP,  108, 318, 316,  24, WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL },
-    { L"BUTTON",   L"...",            ID_BROWSE,  SETUP,  430, 317,  34,  26, WS_TABSTOP },
-    { L"STATIC",   L"Capture every",  0,          SETUP,   16, 355,  88,  20, 0 },
-    { L"EDIT",     L"",               ID_EVERY,   SETUP,  108, 352,  56,  24, WS_BORDER | WS_TABSTOP | ES_CENTER },
-    { L"STATIC",   L"seconds",        0,          SETUP,  172, 355,  60,  20, 0 },
-    { L"STATIC",   L"Video FPS",      0,          SETUP,  336, 355,  64,  20, 0 },
-    { L"EDIT",     L"",               ID_FPS,     SETUP,  408, 352,  56,  24, WS_BORDER | WS_TABSTOP | ES_CENTER | ES_NUMBER },
-    { L"BUTTON",   L"Start",          ID_MAIN,    SETUP,   16, 392, 144,  34, WS_TABSTOP },
-    { L"BUTTON",   L"Stop",           ID_STOP,    SETUP,  168, 392, 144,  34, WS_TABSTOP },
-    { L"BUTTON",   L"Open folder",    ID_OPEN,    SETUP,  320, 392, 144,  34, WS_TABSTOP },
+    { L"STATIC",   L"SOURCE",         0,          SETUP,   16, 342,  60,  30, LABEL },
+    { L"COMBOBOX", L"",               ID_SCREEN,  SETUP,   80, 342, 346, 320, WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS },
+    { L"BUTTON",   L"Refresh list",   ID_REFRESH, SETUP,  434, 342,  30,  30, KEY, I_REFRESH },
+    { L"STATIC",   L"SAVE TO",        0,          SETUP,   16, 380,  60,  30, LABEL },
+    { L"EDIT",     L"",               ID_FOLDER,  SETUP,   80, 380, 346,  30, WS_TABSTOP | ES_AUTOHSCROLL },
+    { L"BUTTON",   L"Choose folder",  ID_BROWSE,  SETUP,  434, 380,  30,  30, KEY, I_FOLDER },
+    { L"STATIC",   L"EVERY",          0,          SETUP,   16, 418,  60,  30, LABEL },
+    { L"EDIT",     L"",               ID_EVERY,   SETUP,   80, 418,  72,  30, WS_TABSTOP | ES_CENTER },
+    { L"STATIC",   L"SEC",            0,          SETUP,  160, 418,  40,  30, LABEL },
+    { L"STATIC",   L"PLAYBACK",       0,          SETUP,  276, 418,  70,  30, LABEL },
+    { L"EDIT",     L"",               ID_FPS,     SETUP,  354, 418,  72,  30, WS_TABSTOP | ES_CENTER | ES_NUMBER },
+    { L"STATIC",   L"FPS",            0,          SETUP,  434, 418,  30,  30, LABEL },
+    { L"BUTTON",   L"REC",            ID_MAIN,    SETUP,   16, 462, 208,  44, KEY, I_RECORD },
+    { L"BUTTON",   L"STOP",           ID_STOP,    SETUP,  232, 462, 112,  44, KEY, I_STOP },
+    { L"BUTTON",   L"FOLDER",         ID_OPEN,    SETUP,  352, 462, 112,  44, KEY, I_FOLDER },
 
-    { L"STATIC",   L"",               ID_TIMELINE,PLAYER,  16, 278, 448,  34, SS_OWNERDRAW },
-    { L"STATIC",   L"",               ID_TIME,    PLAYER,  16, 318, 170,  20, SS_NOPREFIX },
-    { L"STATIC",   L"",               ID_RANGE,   PLAYER, 190, 318, 274,  20, SS_NOPREFIX | SS_RIGHT },
-    { L"BUTTON",   L"Play",           ID_PLAY,    PLAYER,  16, 346, 144,  34, WS_TABSTOP },
-    { L"BUTTON",   L"Set start",      ID_IN,      PLAYER, 168, 346, 144,  34, WS_TABSTOP },
-    { L"BUTTON",   L"Set end",        ID_OUT,     PLAYER, 320, 346, 144,  34, WS_TABSTOP },
-    { L"BUTTON",   L"Save trimmed",   ID_SAVE,    PLAYER,  16, 392, 144,  34, WS_TABSTOP },
-    { L"BUTTON",   L"Open folder",    ID_OPEN2,   PLAYER, 168, 392, 144,  34, WS_TABSTOP },
-    { L"BUTTON",   L"New recording",  ID_NEW,     PLAYER, 320, 392, 144,  34, WS_TABSTOP },
+    { L"STATIC",   L"",               ID_TIMELINE,PLAYER,  16, 342, 448,  48, SS_OWNERDRAW },
+    { L"BUTTON",   L"SET START",      ID_IN,      PLAYER,  16, 404, 144,  44, KEY, I_START },
+    { L"BUTTON",   L"PLAY",           ID_PLAY,    PLAYER, 168, 404, 144,  44, KEY, I_PLAY },
+    { L"BUTTON",   L"SET END",        ID_OUT,     PLAYER, 320, 404, 144,  44, KEY, I_END },
+    { L"BUTTON",   L"SAVE TRIM",      ID_SAVE,    PLAYER,  16, 462, 208,  44, KEY, I_SAVE },
+    { L"BUTTON",   L"FOLDER",         ID_OPEN2,   PLAYER, 232, 462, 112,  44, KEY, I_FOLDER },
+    { L"BUTTON",   L"NEW",            ID_NEW,     PLAYER, 352, 462, 112,  44, KEY, I_NEW },
 
-    { L"STATIC",   L"",               ID_STATUS,  ALWAYS,  16, 438, 448,  20, SS_ENDELLIPSIS | SS_NOPREFIX },
+    { L"STATIC",   L"",               ID_PROGRESS,ALWAYS,  16, 513, 448,   3, SS_OWNERDRAW },
+    { L"STATIC",   L"",               ID_STATUS,  ALWAYS,  16, 523, 448,  18, SS_ENDELLIPSIS | SS_NOPREFIX },
 };
 #define NCTLS  (sizeof ctls / sizeof *ctls)
 #define CLIENT_W 480
-#define CLIENT_H 468
+#define CLIENT_H 550
 
 static HWND win, hctl[NCTLS];
-static HFONT font;
+static int icons[NCTLS];                   // icon each button shows now
+static HFONT font, smallFont, bigFont;
+static HWND hot;                           // button under the mouse
+static ULONGLONG recStart, recMs;          // time spent recording: since the last resume, and before it
+static int srcW, srcH;                     // size of the picture in the preview
 static int dpi = 96;
 static RECT screens[17], area;             // screens[0] = all screens together
 static HWND wins[64], target;              // windows offered in the list; the one being recorded (NULL = screen)
@@ -65,7 +78,9 @@ static int nscreens, nwins, frames, fps;
 static BOOL noSource;                      // the chosen window can't be captured right now
 static WCHAR folder[MAX_PATH], name[64], session[MAX_PATH], ffmpeg[MAX_PATH];
 static WCHAR outName[80];                  // video being written, without folder
-static HANDLE encoder;
+static HANDLE encoder, encPipe;            // encPipe: ffmpeg reports its progress here
+static int encDone, encTotal;              // frames
+static int outW, outH;                     // video size: the biggest picture captured
 static BOOL closeWhenDone;
 
 // Preview image, already scaled to fit the preview box
@@ -91,6 +106,19 @@ int WINAPI GdipCreateFromHDC(HDC, void **);
 int WINAPI GdipSetInterpolationMode(void *, int);
 int WINAPI GdipDrawImageRectI(void *, void *, int, int, int, int);
 int WINAPI GdipDeleteGraphics(void *);
+int WINAPI GdipSetSmoothingMode(void *, int);
+int WINAPI GdipSetPixelOffsetMode(void *, int);
+int WINAPI GdipCreateSolidFill(DWORD, void **);
+int WINAPI GdipDeleteBrush(void *);
+int WINAPI GdipCreatePath(int, void **);
+int WINAPI GdipDeletePath(void *);
+int WINAPI GdipAddPathArc(void *, float, float, float, float, float, float);
+int WINAPI GdipAddPathEllipse(void *, float, float, float, float);
+int WINAPI GdipAddPathPolygon(void *, const float *, int);
+int WINAPI GdipClosePathFigure(void *);
+int WINAPI GdipFillPath(void *, void *, void *);
+int WINAPI GdipGetImageWidth(void *, UINT *);
+int WINAPI GdipGetImageHeight(void *, UINT *);
 
 static BOOL saveJpg(HBITMAP bmp, const WCHAR *path) {
     static const CLSID jpg = {0x557cf401,0x1a04,0x11d3,{0x9a,0x73,0x00,0x00,0xf8,0x1e,0xf3,0x2e}};
@@ -112,7 +140,173 @@ static void status(const WCHAR *fmt, ...) {
     WCHAR s[600]; va_list a;
     va_start(a, fmt); _vsnwprintf(s, 599, fmt, a); va_end(a);
     s[599] = 0;
-    SetWindowTextW(ctl(ID_STATUS), s);
+    WCHAR old[600];
+    GetWindowTextW(ctl(ID_STATUS), old, 600);
+    if (wcscmp(s, old)) SetWindowTextW(ctl(ID_STATUS), s);
+}
+
+// ---- look: follows the light or dark mode of Windows ----
+typedef struct { COLORREF bg, field, key, hot, down, line, text, dim, off; } Theme;
+static const Theme darkTheme  = { RGB(22,22,23), RGB(33,33,35), RGB(44,44,46), RGB(56,56,59), RGB(30,30,31),
+                                  RGB(58,58,61), RGB(240,240,238), RGB(150,150,147), RGB(92,92,92) };
+static const Theme lightTheme = { RGB(232,232,229), RGB(247,247,245), RGB(252,252,251), RGB(255,255,255), RGB(214,214,210),
+                                  RGB(202,202,198), RGB(24,24,24), RGB(96,96,92), RGB(168,168,164) };
+static const Theme *th = &darkTheme;
+static HBRUSH bgBrush, fieldBrush;
+#define RED    RGB(229, 36, 27)            // recording
+#define ORANGE RGB(255, 98, 20)            // editing and rendering
+#define BLACK  RGB(10, 10, 11)
+
+static void setTheme(void) {
+    DWORD light = 1, n = sizeof light;
+    RegGetValueW(HKEY_CURRENT_USER, THEME_PATH, L"AppsUseLightTheme", RRF_RT_REG_DWORD, NULL, &light, &n);
+    th = light ? &lightTheme : &darkTheme;
+    if (bgBrush) { DeleteObject(bgBrush); DeleteObject(fieldBrush); }
+    bgBrush = CreateSolidBrush(th->bg); fieldBrush = CreateSolidBrush(th->field);
+    BOOL dark = !light;
+    DwmSetWindowAttribute(win, 20, &dark, sizeof dark);             // dark title bar
+    DwmSetWindowAttribute(win, 35, &th->bg, sizeof th->bg);         // title bar color (Windows 11)
+    COMBOBOXINFO ci = { sizeof ci };
+    if (GetComboBoxInfo(ctl(ID_SCREEN), &ci)) SetWindowTheme(ci.hwndList, dark ? L"DarkMode_Explorer" : L"Explorer", NULL);
+    RedrawWindow(win, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
+}
+
+static HFONT makeFont(int px, int weight, const WCHAR *face) {
+    return CreateFontW(-px, 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET, 0, 0,
+                       wcsstr(face, L"MDL2") ? ANTIALIASED_QUALITY : CLEARTYPE_QUALITY, 0, face);    // icons: no colored edges
+}
+
+// Smooth shapes. ROUND: r is the corner radius. RING: r is the line width
+enum { ROUND, DISC, RING, RIGHT, LEFT };
+static void shape(HDC dc, int kind, float x, float y, float w, float h, float r, COLORREF c) {
+    void *g, *b, *p;
+    if (GdipCreateFromHDC(dc, &g)) return;
+    GdipSetSmoothingMode(g, 4); GdipSetPixelOffsetMode(g, 4);
+    GdipCreateSolidFill(0xFF000000 | GetRValue(c) << 16 | GetGValue(c) << 8 | GetBValue(c), &b);
+    GdipCreatePath(0, &p);
+    if (kind == ROUND) {
+        float d = 2 * r;
+        GdipAddPathArc(p, x, y, d, d, 180, 90);
+        GdipAddPathArc(p, x + w - d, y, d, d, 270, 90);
+        GdipAddPathArc(p, x + w - d, y + h - d, d, d, 0, 90);
+        GdipAddPathArc(p, x, y + h - d, d, d, 90, 90);
+        GdipClosePathFigure(p);
+    } else if (kind == DISC || kind == RING) {
+        GdipAddPathEllipse(p, x, y, w, h);
+        if (kind == RING) GdipAddPathEllipse(p, x + r, y + r, w - 2 * r, h - 2 * r);
+    } else {
+        float a = kind == RIGHT ? x : x + w, z = kind == RIGHT ? x + w : x, t[] = { a, y, z, y + h / 2, a, y + h };
+        GdipAddPathPolygon(p, t, 3);
+    }
+    GdipFillPath(g, b, p);
+    GdipDeletePath(p); GdipDeleteBrush(b); GdipDeleteGraphics(g);
+}
+
+static void fill(HDC dc, int x, int y, int w, int h, COLORREF c) {
+    RECT r = { x, y, x + w, y + h };
+    SetDCBrushColor(dc, c);
+    FillRect(dc, &r, GetStockObject(DC_BRUSH));
+}
+
+// A box with a thin outline
+static void box(HDC dc, int x, int y, int w, int h, COLORREF inside, COLORREF line) {
+    int t = max(S(1), 1);
+    shape(dc, ROUND, x, y, w, h, S(4), line);
+    shape(dc, ROUND, x + t, y + t, w - 2 * t, h - 2 * t, S(4) - t, inside);
+}
+
+static void write(HDC dc, HFONT f, int x, int y, int w, int h, const WCHAR *s, COLORREF c, UINT align) {
+    RECT r = { x, y, x + w, y + h };
+    HGDIOBJ old = SelectObject(dc, f);
+    SetTextCharacterExtra(dc, f == smallFont ? S(1) : 0);
+    SetTextColor(dc, c); SetBkMode(dc, TRANSPARENT);
+    DrawTextW(dc, s, -1, &r, align | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+    SetTextCharacterExtra(dc, 0);
+    SelectObject(dc, old);
+}
+
+static int textWidth(HDC dc, HFONT f, const WCHAR *s) {
+    SIZE z;
+    HGDIOBJ old = SelectObject(dc, f);
+    GetTextExtentPoint32W(dc, s, lstrlenW(s), &z);
+    SelectObject(dc, old);
+    return z.cx + (f == smallFont ? S(1) * lstrlenW(s) : 0);
+}
+
+static void drawIcon(HDC dc, int icon, int x, int y, int n, COLORREF c) {
+    float u = n / 14.0f;
+    switch (icon) {
+    case I_RECORD: shape(dc, DISC, x + u, y + u, 12 * u, 12 * u, 0, c); break;
+    case I_PLAY:   shape(dc, RIGHT, x + 2 * u, y + u, 11 * u, 12 * u, 0, c); break;
+    case I_STOP:   shape(dc, ROUND, x + 2 * u, y + 2 * u, 10 * u, 10 * u, u, c); break;
+    case I_PAUSE:  fill(dc, x + S(2), y + S(1), S(4), S(12), c); fill(dc, x + S(8), y + S(1), S(4), S(12), c); break;
+    case I_START:  fill(dc, x + S(1), y + S(2), S(2), S(10), c); shape(dc, LEFT, x + 4 * u, y + 2 * u, 9 * u, 10 * u, 0, c); break;
+    case I_END:    fill(dc, x + S(11), y + S(2), S(2), S(10), c); shape(dc, RIGHT, x + u, y + 2 * u, 9 * u, 10 * u, 0, c); break;
+    default: {
+        WCHAR s[2] = { (WCHAR)icon, 0 };
+        HFONT f = makeFont(n, FW_NORMAL, L"Segoe MDL2 Assets");
+        write(dc, f, x - n, y - n, 3 * n, 3 * n, s, c, DT_CENTER);
+        DeleteObject(f);
+    } }
+}
+
+static void drawKey(HDC dc, int w, int h, const DRAWITEMSTRUCT *d) {
+    WCHAR s[40]; int icon = 0, n = S(14);
+    for (size_t i = 0; i < NCTLS; i++) if (hctl[i] == d->hwndItem) icon = icons[i];
+    GetWindowTextW(d->hwndItem, s, 40);
+    BOOL off = d->itemState & ODS_DISABLED, down = d->itemState & ODS_SELECTED, over = hot == d->hwndItem;
+    COLORREF face = off ? th->bg : down ? th->down : over ? th->hot : th->key, ink = off ? th->off : th->text, line = th->line;
+    if (!off && icon == I_RECORD) { line = face = down ? RGB(184, 24, 17) : over ? RGB(243, 58, 48) : RED; ink = RGB(255, 255, 255); }
+    if (!off && icon == I_SAVE)   { line = face = down ? RGB(222, 78, 6) : over ? RGB(255, 122, 52) : ORANGE; ink = RGB(20, 20, 20); }
+    if ((d->itemState & ODS_FOCUS) && !(d->itemState & ODS_NOFOCUSRECT)) line = th->text;
+    fill(dc, 0, 0, w, h, th->bg);
+    box(dc, 0, 0, w, h, face, line);
+    if (w <= S(40)) { drawIcon(dc, icon, (w - n) / 2, (h - n) / 2, n, ink); return; }
+    int tw = textWidth(dc, smallFont, s), x = (w - n - S(9) - tw) / 2;
+    drawIcon(dc, icon, x, (h - n) / 2, n, ink);
+    write(dc, smallFont, x + n + S(9), 0, tw + S(4), h, s, ink, DT_LEFT);
+}
+
+// The source list, closed: h is the whole control
+static void drawList(HWND h, HDC dc) {
+    WCHAR s[200]; RECT r;
+    GetClientRect(h, &r); GetWindowTextW(h, s, 200);
+    BOOL on = IsWindowEnabled(h);
+    int w = r.right, hh = r.bottom, m = S(4);
+    fill(dc, 0, 0, w, hh, th->bg);
+    box(dc, 0, 0, w, hh, on ? th->field : th->bg, GetFocus() == h ? th->dim : th->line);
+    write(dc, font, S(10), 0, w - S(38), hh, s, on ? th->text : th->off, DT_LEFT);
+    POINT v[3] = { { w - S(20), hh / 2 - m / 2 }, { w - S(20) + m, hh / 2 + m - m / 2 }, { w - S(20) + 2 * m, hh / 2 - m / 2 } };
+    HPEN pen = CreatePen(PS_SOLID, max(S(1), 1), on ? th->dim : th->off);
+    HGDIOBJ old = SelectObject(dc, pen);
+    Polyline(dc, v, 3);
+    SelectObject(dc, old); DeleteObject(pen);
+}
+
+static WNDPROC keyProc, listProc;
+static LRESULT CALLBACK hotKeyProc(HWND h, UINT m, WPARAM w, LPARAM l) {       // buttons light up under the mouse
+    if (m == WM_MOUSEMOVE && hot != h) {
+        TRACKMOUSEEVENT t = { sizeof t, TME_LEAVE, h, 0 };
+        TrackMouseEvent(&t);
+        hot = h; InvalidateRect(h, NULL, FALSE);
+    }
+    if (m == WM_MOUSELEAVE) { hot = NULL; InvalidateRect(h, NULL, FALSE); }
+    return CallWindowProcW(keyProc, h, m, w, l);
+}
+
+static LRESULT CALLBACK flatListProc(HWND h, UINT m, WPARAM w, LPARAM l) {     // paints the source list our way
+    if (m == WM_ERASEBKGND) return 1;
+    if (m == WM_PAINT) { PAINTSTRUCT ps; drawList(h, BeginPaint(h, &ps)); EndPaint(h, &ps); return 0; }
+    LRESULT r = CallWindowProcW(listProc, h, m, w, l);
+    if (m == WM_SETFOCUS || m == WM_KILLFOCUS || m == WM_ENABLE || m == WM_LBUTTONDOWN || m == WM_LBUTTONUP || m == WM_CAPTURECHANGED ||
+        m == CB_SETCURSEL) InvalidateRect(h, NULL, FALSE);
+    return r;
+}
+
+static void setButton(int id, const WCHAR *text, int icon) {
+    for (size_t i = 0; i < NCTLS; i++) if (ctls[i].id == id) icons[i] = icon;
+    SetWindowTextW(ctl(id), text);
+    redraw(id);
 }
 
 static double getEvery(void) {              // accepts "0.5" and "0,5"
@@ -128,27 +322,76 @@ static int getFps(void) {
     return v >= 1 && v <= 240 ? v : 0;
 }
 
+// ---- the four numbers under the picture ----
+static WCHAR meterName[4][16], meterValue[4][24];
+
+static void clockStr(WCHAR *s, double sec) {    // m:ss or h:mm:ss
+    int t = (int)(sec + 0.5);
+    if (t < 3600) swprintf(s, 24, L"%d:%02d", t / 60, t % 60);
+    else          swprintf(s, 24, L"%d:%02d:%02d", t / 3600, t / 60 % 60, t % 60);
+}
+
+static void timeStr(WCHAR *s, int n, int f) {   // n frames as m:ss.cc
+    int cs = f ? (int)(n * 100LL / f) : 0;
+    swprintf(s, 24, L"%d:%02d.%02d", cs / 6000, cs / 100 % 60, cs % 100);
+}
+
+static void showMeter(void) {
+    static const WCHAR *setup[] = { L"FRAMES", L"VIDEO", L"ELAPSED", L"1 H BECOMES" }, *player[] = { L"POSITION", L"START", L"END", L"LENGTH" };
+    BOOL edit = state == REVIEW || state == TRIMMING, busy = state == ENCODING || state == TRIMMING;
+    for (int i = 0; i < 4; i++) wcscpy(meterName[i], edit ? player[i] : setup[i]);
+    if (edit) {
+        timeStr(meterValue[0], cur, fps); timeStr(meterValue[1], trimIn, fps);
+        timeStr(meterValue[2], trimOut + 1, fps); timeStr(meterValue[3], trimOut + 1 - trimIn, fps);
+    } else {
+        int n = state == IDLE ? 0 : frames, f = getFps(); double every = getEvery();
+        swprintf(meterValue[0], 24, L"%d", n);
+        timeStr(meterValue[1], n, f);
+        clockStr(meterValue[2], state == IDLE ? 0 : (double)((recMs + (state == RECORDING ? GetTickCount64() - recStart : 0)) / 1000));
+        if (f && every) clockStr(meterValue[3], 3600 / every / f); else wcscpy(meterValue[3], L"--");
+    }
+    if (busy) { wcscpy(meterName[3], L"RENDER"); swprintf(meterValue[3], 24, L"%d%%", encTotal ? MulDiv(100, encDone, encTotal) : 0); }
+    WCHAR s[200] = L"";                         // for screen readers
+    for (int i = 0; i < 4; i++) { wcscat(s, meterName[i]); wcscat(s, L" "); wcscat(s, meterValue[i]); wcscat(s, i < 3 ? L", " : L""); }
+    SetWindowTextW(ctl(ID_METER), s);
+    redraw(ID_METER);
+}
+
+static void drawMeter(HDC dc, int w, int h) {
+    fill(dc, 0, 0, w, h, th->bg);
+    for (int i = 0; i < 4; i++) {
+        int x = w * i / 4 + (i ? S(12) : 0), cw = w / 4 - S(12);
+        if (i) fill(dc, w * i / 4, S(2), max(S(1), 1), h - S(4), th->line);
+        write(dc, smallFont, x, 0, cw + S(8), S(14), meterName[i], th->dim, DT_LEFT);
+        COLORREF c = state == IDLE && i < 3 ? th->off : i == 3 && (state == ENCODING || state == TRIMMING) ? ORANGE : th->text;
+        write(dc, bigFont, x, S(15), cw + S(8), h - S(15), meterValue[i], c, DT_LEFT);
+    }
+}
+
 static void showEstimate(void) {
-    double every = getEvery(); int f = getFps();
+    showMeter();
     if (state != IDLE) return;
-    if (!every)  { status(L"Seconds must be between 0.1 and 86400"); return; }
-    if (!f)      { status(L"Video FPS must be between 1 and 240"); return; }
-    double s = 3600 / every / f;
-    if (s < 90) status(L"1 hour of work = %.0f s of video", s);
-    else        status(L"1 hour of work = %.1f min of video", s / 60);
+    if (!getEvery())    status(L"EVERY must be between 0.1 and 86400 seconds");
+    else if (!getFps()) status(L"PLAYBACK must be between 1 and 240 FPS");
+    else                status(L"Ready");
 }
 
 static void setState(int s) {
+    if (state == RECORDING && s != RECORDING) recMs += GetTickCount64() - recStart;
+    if (state != RECORDING && s == RECORDING) recStart = GetTickCount64();
     state = s;
-    BOOL idle = s == IDLE, player = s == REVIEW || s == TRIMMING;
+    BOOL idle = s == IDLE, choose = idle || s == PAUSED, player = s == REVIEW || s == TRIMMING;
     for (size_t i = 0; i < NCTLS; i++)
         if (ctls[i].panel) ShowWindow(hctl[i], (ctls[i].panel == PLAYER) == player ? SW_SHOWNA : SW_HIDE);
-    SetWindowTextW(ctl(ID_MAIN), s == RECORDING ? L"Pause" : s == PAUSED ? L"Resume" : L"Start");
+    ShowWindow(ctl(ID_PROGRESS), s == ENCODING || s == TRIMMING ? SW_SHOWNA : SW_HIDE);
+    if (s == RECORDING) setButton(ID_MAIN, L"PAUSE", I_PAUSE);
+    else                setButton(ID_MAIN, s == PAUSED ? L"RESUME" : L"REC", I_RECORD);
     EnableWindow(ctl(ID_MAIN), s != ENCODING);
     EnableWindow(ctl(ID_STOP), s == RECORDING || s == PAUSED);
-    EnableWindow(ctl(ID_EVERY), idle || s == PAUSED);
+    EnableWindow(ctl(ID_EVERY), choose);
     EnableWindow(ctl(ID_FPS), s != ENCODING);
-    EnableWindow(ctl(ID_SCREEN), idle);
+    EnableWindow(ctl(ID_SCREEN), choose);
+    EnableWindow(ctl(ID_REFRESH), choose);
     EnableWindow(ctl(ID_FOLDER), idle);
     EnableWindow(ctl(ID_BROWSE), idle);
     EnableWindow(ctl(ID_IN), s == REVIEW);
@@ -156,14 +399,16 @@ static void setState(int s) {
     EnableWindow(ctl(ID_NEW), s == REVIEW);
     EnableWindow(ctl(ID_SAVE), s == REVIEW && (trimIn > 0 || trimOut < frames - 1));
     SetWindowTextW(win, s == RECORDING ? L"\u25CF Recording - " APP : s == PAUSED ? L"Paused - " APP : APP);
-    if (idle) SetTimer(win, TIMER_LIVE, 1000, NULL); else KillTimer(win, TIMER_LIVE);
+    if (choose || s == RECORDING) SetTimer(win, TIMER_LIVE, 1000, NULL); else KillTimer(win, TIMER_LIVE);
+    InvalidateRect(win, NULL, TRUE);
     redraw(ID_VIEW);
+    showMeter();
 }
 
 // ---- preview ----
 // Makes the preview bitmap match the shape of a w x h image
 static void fitView(int w, int h) {
-    int bw = S(448), bh = S(252);
+    int bw = S(480), bh = S(270);
     int nw = bw, nh = MulDiv(bw, h, w);
     if (nh > bh) { nh = bh; nw = MulDiv(bh, w, h); }
     if (nw < 1) nw = 1;
@@ -178,6 +423,7 @@ static void fitView(int w, int h) {
 }
 
 static void viewFromDC(HDC src, int w, int h) {
+    srcW = w; srcH = h;
     fitView(w, h);
     SetStretchBltMode(viewDC, HALFTONE);
     SetBrushOrgEx(viewDC, 0, 0, NULL);
@@ -189,10 +435,16 @@ static void viewFrame(int n) {              // shows a saved image
     WCHAR path[MAX_PATH + 16]; void *img, *g;
     swprintf(path, MAX_PATH + 16, L"%ls\\%06d.jpg", session, n + 1);
     if (GdipCreateBitmapFromFile(path, &img)) return;
-    fitView(area.right - area.left, area.bottom - area.top);
+    UINT w = 1, h = 1;
+    GdipGetImageWidth(img, &w); GdipGetImageHeight(img, &h);
+    if (state >= REVIEW) fitView(outW, outH); else fitView(w, h);
     if (!GdipCreateFromHDC(viewDC, &g)) {
+        // Fits the image in the video's shape, like encode() does
+        int dw = viewW, dh = MulDiv(viewW, h, w);
+        if (dh > viewH) { dh = viewH; dw = MulDiv(viewH, w, h); }
+        PatBlt(viewDC, 0, 0, viewW, viewH, BLACKNESS);
         GdipSetInterpolationMode(g, 6);     // high quality bilinear
-        GdipDrawImageRectI(g, img, 0, 0, viewW, viewH);
+        GdipDrawImageRectI(g, img, (viewW - dw) / 2, (viewH - dh) / 2, dw, dh);
         GdipDeleteGraphics(g);
     }
     GdipDisposeImage(img);
@@ -225,44 +477,33 @@ static BOOL locked(void) {
     return !d;
 }
 
-// Copies window t (even if other windows cover it), or the screen if t is NULL, into a w x h image.
-// r is the source on screen. A window resized while recording is scaled to fit; dst says where it ended up
-static BOOL grab(HDC mem, HDC scr, HWND t, const RECT *r, int w, int h, RECT *dst) {
-    SetRect(dst, 0, 0, w, h);
+// Copies area r of the screen, or window t (even if other windows cover it), into an image of the same size as r
+static BOOL grab(HDC mem, HDC scr, HWND t, const RECT *r) {
+    int w = r->right - r->left, h = r->bottom - r->top;
     if (!t) return BitBlt(mem, 0, 0, w, h, scr, r->left, r->top, SRCCOPY);
     RECT full;
     if (locked() || !GetWindowRect(t, &full)) return FALSE;
-    int sw = r->right - r->left, sh = r->bottom - r->top;
     HDC tmp = CreateCompatibleDC(scr);
     HBITMAP bmp = CreateCompatibleBitmap(scr, full.right - full.left, full.bottom - full.top);
     HGDIOBJ old = SelectObject(tmp, bmp);
-    BOOL ok = bmp && PrintWindow(t, tmp, 2);        // PW_RENDERFULLCONTENT: needed for browsers and other GPU-drawn apps
-    if (ok) {
-        int dw = w, dh = MulDiv(w, sh, sw);
-        if (dh > h) { dh = h; dw = MulDiv(h, sw, sh); }
-        if (sw == w && sh == h) { dw = w; dh = h; }
-        SetRect(dst, (w - dw) / 2, (h - dh) / 2, (w - dw) / 2 + dw, (h - dh) / 2 + dh);
-        PatBlt(mem, 0, 0, w, h, BLACKNESS);
-        SetStretchBltMode(mem, HALFTONE);
-        SetBrushOrgEx(mem, 0, 0, NULL);
-        ok = StretchBlt(mem, dst->left, dst->top, dw, dh, tmp, r->left - full.left, r->top - full.top, sw, sh, SRCCOPY);
-    }
+    BOOL ok = bmp && PrintWindow(t, tmp, 2)         // PW_RENDERFULLCONTENT: needed for browsers and other GPU-drawn apps
+              && BitBlt(mem, 0, 0, w, h, tmp, r->left - full.left, r->top - full.top, SRCCOPY);
     SelectObject(tmp, old);
     DeleteObject(bmp); DeleteDC(tmp);
     return ok;
 }
 
 static void liveView(void) {
-    if (state != IDLE || IsIconic(win)) return;
+    if ((state != IDLE && state != PAUSED) || IsIconic(win)) return;
     HWND t = chosenWindow();
-    RECT r, dst;
+    RECT r;
     BOOL ok = chosenArea(t, &r);
     if (ok) {
         int w = r.right - r.left, h = r.bottom - r.top;
         HDC scr = GetDC(NULL), mem = CreateCompatibleDC(scr);
         HBITMAP bmp = CreateCompatibleBitmap(scr, w, h);
         HGDIOBJ old = SelectObject(mem, bmp);
-        ok = bmp && grab(mem, scr, t, &r, w, h, &dst);
+        ok = bmp && grab(mem, scr, t, &r);
         if (ok) viewFromDC(mem, w, h);
         SelectObject(mem, old);
         DeleteObject(bmp); DeleteDC(mem); ReleaseDC(NULL, scr);
@@ -271,30 +512,43 @@ static void liveView(void) {
     if (noSource) redraw(ID_VIEW);
 }
 
-static void fill(HDC dc, int x, int y, int w, int h, COLORREF c) {
-    RECT r = { x, y, x + w, y + h };
-    SetDCBrushColor(dc, c);
-    FillRect(dc, &r, GetStockObject(DC_BRUSH));
+// A small caption over the picture. Returns its width
+static int tag(HDC dc, int x, int y, const WCHAR *s, COLORREF c, BOOL rec) {
+    int lead = rec ? S(20) : 0, w = textWidth(dc, smallFont, s) + S(15) + lead, h = S(22);
+    if (x < 0) x += S(480) - w;                 // negative: measured from the right
+    shape(dc, ROUND, x, y, w, h, S(3), BLACK);
+    if (rec) {
+        float d = S(13), i = S(7), cy = y + h / 2.0f, cx = x + S(8) + d / 2;
+        shape(dc, RING, cx - d / 2, cy - d / 2, d, d, dpi / 96.0f * 1.25f, RED);
+        shape(dc, DISC, cx - i / 2, cy - i / 2, i, i, 0, RED);
+    }
+    write(dc, smallFont, x + S(8) + lead, y, w, h, s, c, DT_LEFT);
+    return w;
 }
 
 static void drawView(HDC dc, int w, int h) {
-    fill(dc, 0, 0, w, h, RGB(24, 26, 30));
-    BOOL none = state == IDLE && noSource;
+    COLORREF white = RGB(240, 240, 238), grey = RGB(165, 165, 162);
+    BOOL live = state == IDLE || state == PAUSED, none = live && noSource;
+    fill(dc, 0, 0, w, h, BLACK);
     if (viewBmp && !none) BitBlt(dc, (w - viewW) / 2, (h - viewH) / 2, viewW, viewH, viewDC, 0, 0, SRCCOPY);
-    const WCHAR *tag = none ? L"This window is minimized or closed" : state == IDLE ? L"Live preview" : state < REVIEW ? L"Last captured frame" : NULL;
-    if (!tag) return;
-    SIZE z;
-    GetTextExtentPoint32W(dc, tag, lstrlenW(tag), &z);
-    int dot = state == RECORDING ? S(14) : 0, bh = z.cy + S(6);
-    fill(dc, S(8), S(8), z.cx + S(16) + dot, bh, RGB(24, 26, 30));
-    if (dot) {
-        SelectObject(dc, GetStockObject(DC_BRUSH)); SelectObject(dc, GetStockObject(NULL_PEN));
-        SetDCBrushColor(dc, RGB(255, 75, 62));
-        int y = S(8) + bh / 2;
-        Ellipse(dc, S(15), y - S(4), S(24), y + S(5));
+    if (none) write(dc, smallFont, 0, 0, w, h, L"WINDOW MINIMIZED OR CLOSED", grey, DT_CENTER);
+
+    if (state == RECORDING) {                   // red frame, like the tally light of a camera
+        int t = S(2);
+        fill(dc, 0, 0, w, t, RED); fill(dc, 0, h - t, w, t, RED); fill(dc, 0, 0, t, h, RED); fill(dc, w - t, 0, t, h, RED);
     }
-    SetTextColor(dc, RGB(240, 240, 240));
-    TextOutW(dc, S(16) + dot, S(11), tag, lstrlenW(tag));
+    tag(dc, S(12), S(12), state == RECORDING ? L"REC" : state == PAUSED ? L"PAUSED" : state == IDLE ? L"LIVE" : state == REVIEW ? L"REVIEW" : L"RENDER",
+        state == PAUSED || state == ENCODING || state == TRIMMING ? ORANGE : white, state == RECORDING);
+    if (none) return;
+    WCHAR s[40];
+    if (state >= REVIEW) swprintf(s, 40, L"%d\u00D7%d  %d FPS", outW & ~1, outH & ~1, fps);
+    else                 swprintf(s, 40, L"%d\u00D7%d", srcW, srcH);
+    tag(dc, -S(12), S(12), s, grey, FALSE);
+}
+
+static void drawProgress(HDC dc, int w, int h) {
+    fill(dc, 0, 0, w, h, th->line);
+    fill(dc, 0, 0, encTotal ? MulDiv(w, encDone, encTotal) : 0, h, ORANGE);
 }
 
 // ---- timeline ----
@@ -302,31 +556,31 @@ static void drawView(HDC dc, int w, int h) {
 static int frameX(int n, int w) { return HANDLE_W + (frames > 1 ? MulDiv(n, w - 2 * HANDLE_W, frames - 1) : 0); }
 
 static void drawTimeline(HDC dc, int w, int h) {
-    int a = frameX(trimIn, w), b = frameX(trimOut, w), c = frameX(cur, w), y = S(6), bh = h - 2 * y;
-    fill(dc, 0, 0, w, h, RGB(255, 255, 255));
-    fill(dc, HANDLE_W, y, w - 2 * HANDLE_W, bh, RGB(225, 228, 232));
-    fill(dc, a, y, b - a, bh, RGB(168, 205, 245));
-    fill(dc, a - HANDLE_W, y, HANDLE_W, bh, RGB(0, 95, 184));
-    fill(dc, b, y, HANDLE_W, bh, RGB(0, 95, 184));
-    fill(dc, a - HANDLE_W / 2 - 1, y + bh / 3, S(2), bh / 3, RGB(255, 255, 255));
-    fill(dc, b + HANDLE_W / 2 - 1, y + bh / 3, S(2), bh / 3, RGB(255, 255, 255));
-    fill(dc, c - 1, 0, S(3), h, RGB(32, 36, 43));
-}
-
-static void timeStr(WCHAR *s, int n) {      // n frames as m:ss.cc
-    int cs = (int)(n * 100LL / fps);
-    swprintf(s, 24, L"%d:%02d.%02d", cs / 6000, cs / 100 % 60, cs % 100);
+    int a = frameX(trimIn, w), b = frameX(trimOut, w), c = frameX(cur, w), y = S(12), bh = h - y, t = S(2);
+    fill(dc, 0, 0, w, h, th->bg);
+    // Ruler: a mark every 1, 2, 5, 10... frames, whatever leaves enough room. Every fifth is longer
+    static const int steps[] = { 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000, 50000, 100000 };
+    int step = steps[0];
+    for (size_t i = 0; i < sizeof steps / sizeof *steps && (step = steps[i], (LONGLONG)step * (w - 2 * HANDLE_W) < (LONGLONG)S(7) * frames); i++);
+    for (LONGLONG n = 0; n < frames; n += step) {
+        int tall = n / step % 5 ? S(3) : S(6);
+        fill(dc, frameX((int)n, w), S(9) - tall, max(S(1), 1), tall, th->dim);
+    }
+    fill(dc, HANDLE_W, y, w - 2 * HANDLE_W, bh, th->field);
+    fill(dc, a, y, b - a, bh, th->hot);
+    fill(dc, a, y, b - a, t, ORANGE); fill(dc, a, h - t, b - a, t, ORANGE);
+    fill(dc, a - HANDLE_W, y, HANDLE_W, bh, ORANGE);
+    fill(dc, b, y, HANDLE_W, bh, ORANGE);
+    fill(dc, a - HANDLE_W / 2 - 1, y + bh / 3, t, bh / 3, RGB(20, 20, 20));
+    fill(dc, b + HANDLE_W / 2 - 1, y + bh / 3, t, bh / 3, RGB(20, 20, 20));
+    fill(dc, c - t / 2, S(4), t, h - S(4), th->text);
+    shape(dc, ROUND, c - S(4), 0, S(8), S(9), S(2), th->text);
 }
 
 static void showTimes(void) {
-    WCHAR a[24], b[24], c[24], s[120];
-    timeStr(a, cur); timeStr(b, frames);
-    swprintf(s, 120, L"%ls / %ls", a, b);
-    SetWindowTextW(ctl(ID_TIME), s);
-    timeStr(a, trimIn); timeStr(b, trimOut + 1); timeStr(c, trimOut + 1 - trimIn);
-    swprintf(s, 120, L"Keep %ls to %ls (%ls)", a, b, c);
-    SetWindowTextW(ctl(ID_RANGE), s);
-    EnableWindow(ctl(ID_SAVE), state == REVIEW && (trimIn > 0 || trimOut < frames - 1));
+    showMeter();
+    BOOL can = state == REVIEW && (trimIn > 0 || trimOut < frames - 1);
+    if (can != IsWindowEnabled(ctl(ID_SAVE))) { EnableWindow(ctl(ID_SAVE), can); redraw(ID_SAVE); }
     redraw(ID_TIMELINE);
 }
 
@@ -380,7 +634,7 @@ static void stopPlaying(void) {
     TerminateProcess(playProc, 0);
     CloseHandle(playProc);
     playProc = NULL;
-    SetWindowTextW(ctl(ID_PLAY), L"Play");
+    setButton(ID_PLAY, L"PLAY", I_PLAY);
 }
 
 static void play(void) {
@@ -389,7 +643,7 @@ static void play(void) {
     if (cur < trimIn || cur >= trimOut) cur = trimIn;
     if (!CreatePipe(&rd, &wr, &sa, 1 << 20)) return;
     SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
-    fitView(area.right - area.left, area.bottom - area.top);
+    fitView(outW, outH);
     swprintf(cmd, 1024, L"\"%ls\" -v error -ss %.6f -i \"..\\%ls.mp4\" -frames:v %d -vf scale=%d:%d -pix_fmt bgr0 -f rawvideo -",
              ffmpeg, cur ? (cur - 0.5) / fps : 0.0, name, trimOut - cur + 1, viewW, viewH);
     BOOL ok = runFfmpeg(cmd, wr, NULL, &playProc);
@@ -398,7 +652,7 @@ static void play(void) {
     Player *p = malloc(sizeof *p);
     *p = (Player){ rd, InterlockedIncrement(&playId), cur, viewW * viewH * 4, fps };
     CloseHandle(CreateThread(NULL, 0, playerThread, p, 0, NULL));
-    SetWindowTextW(ctl(ID_PLAY), L"Pause");
+    setButton(ID_PLAY, L"PAUSE", I_PAUSE);
 }
 
 static void seek(int n) {
@@ -540,36 +794,35 @@ static void saveSetting(int id, const WCHAR *key) {
 
 // ---- capture ----
 static void showProgress(void) {
-    int f = getFps();
-    double s = f ? (double)frames / f : 0;
-    status(L"%ls%d frames = %d:%04.1f of video", state == PAUSED ? L"Paused. " : L"", frames, (int)s / 60, s - (int)s / 60 * 60);
+    showMeter();
+    if (state == PAUSED) status(L"Paused. Resume, stop, or choose another source");
+    else                 status(L"Saving pictures in %ls", name);
 }
 
 static void capture(void) {
-    int w = area.right - area.left, h = area.bottom - area.top;
-    RECT r = area, dst;
+    RECT r = area;
     if (target && !IsWindow(target)) {
         KillTimer(win, TIMER_CAPTURE);
         setState(PAUSED);
-        status(L"Paused: the window was closed. Press Stop to make the video.");
+        status(L"Paused: the window was closed. Press Stop, or record something else.");
         return;
     }
     if (target && !windowArea(target, &r)) {
         status(L"Waiting: the window is minimized or not responding (%d frames)", frames);
         return;
     }
+    int w = r.right - r.left, h = r.bottom - r.top;
     HDC scr = GetDC(NULL), mem = CreateCompatibleDC(scr);
     HBITMAP bmp = CreateCompatibleBitmap(scr, w, h);
     HGDIOBJ old = SelectObject(mem, bmp);
     // Fails while the PC is locked: that frame is simply skipped
-    BOOL grabbed = bmp && grab(mem, scr, target, &r, w, h, &dst);
+    BOOL grabbed = bmp && grab(mem, scr, target, &r);
     if (grabbed) {
         CURSORINFO ci = { sizeof ci }; ICONINFO ii;
         if (GetCursorInfo(&ci) && ci.flags == CURSOR_SHOWING &&
             (!target || GetAncestor(WindowFromPoint(ci.ptScreenPos), GA_ROOT) == target) && GetIconInfo(ci.hCursor, &ii)) {
-            int x = dst.left + MulDiv(ci.ptScreenPos.x - r.left, dst.right - dst.left, r.right - r.left);
-            int y = dst.top + MulDiv(ci.ptScreenPos.y - r.top, dst.bottom - dst.top, r.bottom - r.top);
-            DrawIconEx(mem, x - (int)ii.xHotspot, y - (int)ii.yHotspot, ci.hCursor, 0, 0, 0, NULL, DI_NORMAL);
+            DrawIconEx(mem, ci.ptScreenPos.x - r.left - (int)ii.xHotspot, ci.ptScreenPos.y - r.top - (int)ii.yHotspot,
+                       ci.hCursor, 0, 0, 0, NULL, DI_NORMAL);
             DeleteObject(ii.hbmMask);
             if (ii.hbmColor) DeleteObject(ii.hbmColor);
         }
@@ -579,7 +832,11 @@ static void capture(void) {
     if (grabbed) {
         WCHAR path[MAX_PATH + 16];
         swprintf(path, MAX_PATH + 16, L"%ls\\%06d.jpg", session, frames + 1);
-        if (saveJpg(bmp, path)) { frames++; showProgress(); }
+        if (saveJpg(bmp, path)) {
+            if ((LONGLONG)w * h > (LONGLONG)outW * outH) { outW = w; outH = h; }
+            frames++;
+            showProgress();
+        }
         else {
             DeleteFileW(path);
             KillTimer(win, TIMER_CAPTURE);
@@ -590,7 +847,14 @@ static void capture(void) {
     DeleteObject(bmp); DeleteDC(mem); ReleaseDC(NULL, scr);
 }
 
-static void resume(void) {
+static BOOL pickSource(void) {
+    HWND t = chosenWindow();
+    if (!chosenArea(t, &area)) { status(L"That window is minimized or closed. Open it or choose another."); return FALSE; }
+    target = t;
+    return TRUE;
+}
+
+static void record(void) {
     double every = getEvery();
     if (!every) { status(L"Seconds must be between 0.1 and 86400"); return; }
     setState(RECORDING);
@@ -598,10 +862,11 @@ static void resume(void) {
     capture();
 }
 
+static void resume(void) { if (pickSource()) record(); }
+
 static void start(void) {
     if (!getEvery() || !getFps()) { showEstimate(); return; }
-    target = chosenWindow();
-    if (!chosenArea(target, &area)) { status(L"That window is minimized or closed. Open it or choose another."); return; }
+    if (!pickSource()) return;
     if (!findFfmpeg()) {
         MessageBoxW(win, L"ffmpeg.exe was not found.\n\nPut ffmpeg.exe next to this app, or install it by running this in a terminal:\n\n"
                          L"winget install Gyan.FFmpeg\n\nthen reopen the app.", APP, MB_ICONWARNING);
@@ -617,14 +882,15 @@ static void start(void) {
         status(L"Can't create a folder there");
         return;
     }
-    frames = 0;
-    resume();
+    frames = outW = outH = 0; recMs = 0;
+    record();
 }
 
 static void pause(void) {
     KillTimer(win, TIMER_CAPTURE);
     setState(PAUSED);
     showProgress();
+    liveView();
 }
 
 // ---- video ----
@@ -633,21 +899,37 @@ static void finish(const WCHAR *msg) {
     SetWindowTextW(ctl(ID_STATUS), msg);
 }
 
-// Encodes frames first..first+count-1 straight from the images, so a trimmed video loses no quality
+// Encodes frames first..first+count-1 straight from the images, so a trimmed video loses no quality.
+// Pictures can have different sizes (source changed, window resized): ffmpeg fits them all in the biggest one
 static BOOL encode(int first, int count) {
     WCHAR cmd[2048], log[MAX_PATH + 16];
+    int w = max(outW & ~1, 2), h = max(outH & ~1, 2);
+    HANDLE wr;
     swprintf(cmd, 2048,
-        L"\"%ls\" -y -hide_banner -framerate %d -start_number %d -i %%06d.jpg -frames:v %d "
-        L"-vf \"scale=trunc(iw/2)*2:trunc(ih/2)*2:out_color_matrix=bt709:out_range=tv,format=yuv420p\" "
+        L"\"%ls\" -y -hide_banner -nostats -stats_period 0.2 -progress pipe:1 -framerate %d -start_number %d -i %%06d.jpg -frames:v %d "
+        L"-vf \"scale=%d:%d:force_original_aspect_ratio=decrease:out_color_matrix=bt709:out_range=tv,format=yuv420p,"
+        L"pad=%d:%d:(ow-iw)/2:(oh-ih)/2,setsar=1\" "
         L"-c:v libx264 -crf 18 -preset medium -colorspace bt709 -color_primaries bt709 -color_trc bt709 "
-        L"-movflags +faststart \"..\\%ls.mp4\"", ffmpeg, fps, first + 1, count, outName);
+        L"-movflags +faststart \"..\\%ls.mp4\"", ffmpeg, fps, first + 1, count, w, h, w, h, outName);
     swprintf(log, MAX_PATH + 16, L"%ls\\ffmpeg.log", session);
     SECURITY_ATTRIBUTES sa = { sizeof sa, NULL, TRUE };
     HANDLE hlog = CreateFileW(log, GENERIC_WRITE, FILE_SHARE_READ, &sa, CREATE_ALWAYS, 0, NULL);
-    BOOL ok = runFfmpeg(cmd, NULL, hlog == INVALID_HANDLE_VALUE ? NULL : hlog, &encoder);
+    if (!CreatePipe(&encPipe, &wr, &sa, 1 << 16)) encPipe = wr = NULL;
+    if (encPipe) SetHandleInformation(encPipe, HANDLE_FLAG_INHERIT, 0);
+    encDone = 0; encTotal = count;
+    BOOL ok = runFfmpeg(cmd, wr, hlog == INVALID_HANDLE_VALUE ? NULL : hlog, &encoder);
+    if (wr) CloseHandle(wr);
+    if (!ok && encPipe) CloseHandle(encPipe);
     if (hlog != INVALID_HANDLE_VALUE) CloseHandle(hlog);
     if (ok) SetTimer(win, TIMER_ENCODE, 200, NULL);
     return ok;
+}
+
+static void showEncoding(void) {
+    const WCHAR *what = closeWhenDone ? L"Making video. Will close when done" : state == TRIMMING ? L"Saving trimmed video" : L"Making video";
+    status(L"%ls... %d%%", what, encTotal ? MulDiv(100, encDone, encTotal) : 0);
+    redraw(ID_PROGRESS);
+    showMeter();
 }
 
 static void stop(void) {
@@ -658,7 +940,7 @@ static void stop(void) {
     wcscpy(outName, name);
     if (!encode(0, frames)) { closeWhenDone = FALSE; finish(L"Couldn't run ffmpeg. The images are safe in the folder."); return; }
     setState(ENCODING);
-    status(L"Making video from %d frames...", frames);
+    showEncoding();
 }
 
 static void saveTrim(void) {
@@ -672,15 +954,31 @@ static void saveTrim(void) {
     }
     if (!encode(trimIn, trimOut - trimIn + 1)) { status(L"Couldn't run ffmpeg"); return; }
     setState(TRIMMING);
-    status(L"Saving trimmed video...");
+    showEncoding();
+}
+
+// ffmpeg writes lines such as "frame=120"
+static void readProgress(void) {
+    char s[4096], *p; DWORD n;
+    while (encPipe && PeekNamedPipe(encPipe, NULL, 0, NULL, &n, NULL) && n && ReadFile(encPipe, s, sizeof s - 1, &n, NULL) && n) {
+        s[n] = 0;
+        for (p = s; (p = strstr(p, "frame=")); ) {
+            int v = strtol(p + 6, &p, 10);
+            if (*p && v > encDone) encDone = min(v, encTotal);      // *p == 0: the number may be cut short
+        }
+        showEncoding();
+    }
 }
 
 static void checkEncoder(void) {
     DWORD code; WCHAR s[MAX_PATH + 100];
+    readProgress();
     if (WaitForSingleObject(encoder, 0) == WAIT_TIMEOUT) return;
     KillTimer(win, TIMER_ENCODE);
     GetExitCodeProcess(encoder, &code);
     CloseHandle(encoder);
+    if (encPipe) CloseHandle(encPipe);
+    encPipe = NULL;
     if (code) {
         closeWhenDone = FALSE;
         setState(state == TRIMMING ? REVIEW : IDLE);
@@ -690,8 +988,10 @@ static void checkEncoder(void) {
     swprintf(s, MAX_PATH + 100, L"%ls\\ffmpeg.log", session);
     DeleteFileW(s);
     if (closeWhenDone) { DestroyWindow(win); return; }
-    if (state == ENCODING) { trimIn = cur = 0; trimOut = frames - 1; viewFrame(0); }
+    BOOL fresh = state == ENCODING;
+    if (fresh) { trimIn = cur = 0; trimOut = frames - 1; }
     setState(REVIEW);
+    if (fresh) viewFrame(0);
     showTimes();
     status(L"Saved %ls.mp4", outName);
     if (GetActiveWindow() == win) SetFocus(ctl(ID_PLAY));   // Space plays
@@ -722,22 +1022,40 @@ static void browse(void) {
 
 // ---- window ----
 static void layout(void) {
-    HFONT old = font;
-    font = CreateFontW(-MulDiv(9, dpi, 72), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+    HFONT old[] = { font, smallFont, bigFont };
+    font = makeFont(S(13), FW_NORMAL, L"Bahnschrift");
+    smallFont = makeFont(S(11), FW_SEMIBOLD, L"Bahnschrift");
+    bigFont = makeFont(S(22), FW_NORMAL, L"Bahnschrift");
     for (size_t i = 0; i < NCTLS; i++) {
         const Ctl *c = &ctls[i];
+        int x = S(c->x), y = S(c->y), w = S(c->w), h = S(c->h);
         SendMessageW(hctl[i], WM_SETFONT, (WPARAM)font, TRUE);
-        MoveWindow(hctl[i], S(c->x), S(c->y), S(c->w), S(c->h), TRUE);
+        if (*c->cls == L'E') SendMessageW(hctl[i], EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, 0);
+        if (*c->cls == L'E') { int t = S(17); x += S(10); w -= S(20); y += (h - t) / 2; h = t; }     // WM_PAINT draws a box around it
+        MoveWindow(hctl[i], x, y, w, h, TRUE);
+        if (c->id == ID_SCREEN) { SendMessageW(hctl[i], CB_SETITEMHEIGHT, -1, S(30) - 6); SendMessageW(hctl[i], CB_SETITEMHEIGHT, 0, S(26)); }
     }
-    if (old) DeleteObject(old);
+    for (int i = 0; i < 3; i++) if (old[i]) DeleteObject(old[i]);
+    InvalidateRect(win, NULL, TRUE);
+}
+
+// Boxes around the text fields
+static void drawFields(HDC dc) {
+    for (size_t i = 0; i < NCTLS; i++) {
+        const Ctl *c = &ctls[i];
+        if (*c->cls != L'E' || !IsWindowVisible(hctl[i])) continue;
+        box(dc, S(c->x), S(c->y), S(c->w), S(c->h), IsWindowEnabled(hctl[i]) ? th->field : th->bg, GetFocus() == hctl[i] ? th->dim : th->line);
+    }
 }
 
 static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     switch (m) {
     case WM_COMMAND:
         switch (LOWORD(w)) {
-        case ID_EVERY: case ID_FPS: if (HIWORD(w) == EN_CHANGE) showEstimate(); break;
+        case ID_EVERY: case ID_FPS: if (HIWORD(w) == EN_CHANGE) showEstimate();   // fall through
+        case ID_FOLDER: if (HIWORD(w) == EN_SETFOCUS || HIWORD(w) == EN_KILLFOCUS) InvalidateRect(h, NULL, FALSE); break;
         case ID_BROWSE: browse(); break;
+        case ID_REFRESH: refreshSources(); liveView(); break;
         case ID_SCREEN:
             if (HIWORD(w) == CBN_DROPDOWN) refreshSources();    // windows come and go
             if (HIWORD(w) == CBN_SELCHANGE) { showEstimate(); liveView(); }
@@ -759,7 +1077,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_TIMER:
         if (w == TIMER_CAPTURE && state == RECORDING) capture();
         if (w == TIMER_ENCODE && (state == ENCODING || state == TRIMMING)) checkEncoder();
-        if (w == TIMER_LIVE) liveView();
+        if (w == TIMER_LIVE) { liveView(); if (state == RECORDING) showMeter(); }
         if (w == TIMER_SEEK) { KillTimer(h, TIMER_SEEK); if (state >= REVIEW) viewFrame(cur); }
         return 0;
     case WM_FRAME: {
@@ -785,21 +1103,57 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_CAPTURECHANGED: drag = 0; return 0;
     case WM_DRAWITEM: {
         DRAWITEMSTRUCT *d = (DRAWITEMSTRUCT *)l;
+        if (w == ID_SCREEN) {
+            WCHAR s[300]; RECT r = d->rcItem;
+            if (d->itemState & ODS_COMBOBOXEDIT) { drawList(d->hwndItem, d->hDC); return TRUE; }
+            if ((int)d->itemID < 0) return TRUE;
+            SendMessageW(d->hwndItem, CB_GETLBTEXT, d->itemID, (LPARAM)s);
+            fill(d->hDC, r.left, r.top, r.right - r.left, r.bottom - r.top, d->itemState & ODS_SELECTED ? th->line : th->field);
+            write(d->hDC, font, r.left + S(9), r.top, r.right - r.left - S(14), r.bottom - r.top, s, th->text, DT_LEFT);
+            return TRUE;
+        }
         int dw = d->rcItem.right, dh = d->rcItem.bottom;
         HDC mem = CreateCompatibleDC(d->hDC);
         HBITMAP bmp = CreateCompatibleBitmap(d->hDC, dw, dh);
         int saved = SaveDC(mem);
-        SelectObject(mem, bmp); SelectObject(mem, font); SetBkMode(mem, TRANSPARENT);
-        if (w == ID_VIEW) drawView(mem, dw, dh); else drawTimeline(mem, dw, dh);
+        SelectObject(mem, bmp);
+        if (d->CtlType == ODT_BUTTON) drawKey(mem, dw, dh, d);
+        else if (w == ID_VIEW) drawView(mem, dw, dh);
+        else if (w == ID_METER) drawMeter(mem, dw, dh);
+        else if (w == ID_PROGRESS) drawProgress(mem, dw, dh);
+        else if (w == ID_TIMELINE) drawTimeline(mem, dw, dh);
+        else {
+            WCHAR s[40];
+            GetWindowTextW(d->hwndItem, s, 40);
+            fill(mem, 0, 0, dw, dh, th->bg);
+            write(mem, smallFont, 0, 0, dw, dh, s, th->dim, DT_LEFT);
+        }
         BitBlt(d->hDC, 0, 0, dw, dh, mem, 0, 0, SRCCOPY);
         RestoreDC(mem, saved); DeleteDC(mem); DeleteObject(bmp);
         return TRUE;
     }
-    case WM_CTLCOLORSTATIC: case WM_CTLCOLORBTN:
-        SetBkColor((HDC)w, RGB(255, 255, 255));
-        return (LRESULT)GetStockObject(WHITE_BRUSH);
+    case WM_ERASEBKGND: {
+        RECT r; GetClientRect(h, &r);
+        if (bgBrush) FillRect((HDC)w, &r, bgBrush);
+        return TRUE;
+    }
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        drawFields(BeginPaint(h, &ps));
+        EndPaint(h, &ps);
+        return 0;
+    }
+    case WM_CTLCOLORSTATIC: case WM_CTLCOLOREDIT: case WM_CTLCOLORLISTBOX: {
+        BOOL field = m != WM_CTLCOLORSTATIC;    // a disabled text field also comes as "static"
+        SetBkColor((HDC)w, field ? th->field : th->bg);
+        SetTextColor((HDC)w, field ? th->text : th->dim);
+        return (LRESULT)(field ? fieldBrush : bgBrush);
+    }
+    case WM_SETTINGCHANGE:
+        if (l && !lstrcmpW((WCHAR *)l, L"ImmersiveColorSet")) setTheme();
+        return 0;
     case WM_DISPLAYCHANGE:
-        if (state == IDLE) { refreshSources(); liveView(); }
+        if (state == IDLE || state == PAUSED) { refreshSources(); liveView(); }
         return 0;
     case WM_DPICHANGED: {
         RECT *r = (RECT *)l;
@@ -807,11 +1161,11 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         dpi = LOWORD(w);
         stopPlaying();
         layout();
-        if (state == IDLE) liveView(); else if (frames) viewFrame(state >= REVIEW ? cur : frames - 1);
+        if (state == IDLE || state == PAUSED) liveView(); else if (frames) viewFrame(state >= REVIEW ? cur : frames - 1);
         return 0;
     }
     case WM_CLOSE:
-        if (state == ENCODING || state == TRIMMING) { closeWhenDone = TRUE; status(L"Making video... will close when it's done"); return 0; }
+        if (state == ENCODING || state == TRIMMING) { closeWhenDone = TRUE; showEncoding(); return 0; }
         if (state == RECORDING || state == PAUSED) {
             if (state == RECORDING) pause();
             int r = MessageBoxW(h, L"Make the video before closing?\n\n(The images are kept either way.)", APP, MB_YESNOCANCEL | MB_ICONQUESTION);
@@ -844,7 +1198,6 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR args, int show) {
     wc.lpfnWndProc = proc; wc.hInstance = inst; wc.lpszClassName = APP;
     wc.hIcon = LoadIconW(inst, MAKEINTRESOURCEW(1));
     wc.hCursor = LoadCursor(NULL, IDC_ARROW);
-    wc.hbrBackground = GetStockObject(WHITE_BRUSH);
     RegisterClassW(&wc);
 
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
@@ -852,6 +1205,13 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR args, int show) {
     for (size_t i = 0; i < NCTLS; i++)
         hctl[i] = CreateWindowW(ctls[i].cls, ctls[i].text, WS_CHILD | WS_VISIBLE | ctls[i].style, 0, 0, 0, 0,
                                 win, (HMENU)(INT_PTR)ctls[i].id, inst, NULL);
+    for (size_t i = 0; i < NCTLS; i++) {
+        icons[i] = ctls[i].icon;
+        if (icons[i]) keyProc = (WNDPROC)SetWindowLongPtrW(hctl[i], GWLP_WNDPROC, (LONG_PTR)hotKeyProc);
+    }
+    SetWindowTheme(ctl(ID_SCREEN), L"", L"");
+    listProc = (WNDPROC)SetWindowLongPtrW(ctl(ID_SCREEN), GWLP_WNDPROC, (LONG_PTR)flatListProc);
+    setTheme();
     dpi = GetDpiForWindow(win);
     RECT r = { 0, 0, MulDiv(CLIENT_W, dpi, 96), MulDiv(CLIENT_H, dpi, 96) };
     AdjustWindowRectExForDpi(&r, style, FALSE, 0, dpi);
