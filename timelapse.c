@@ -86,7 +86,7 @@ static WCHAR folder[MAX_PATH], name[64], session[MAX_PATH], ffmpeg[MAX_PATH];
 static WCHAR outName[80];                  // video being written, without folder
 static HANDLE encoder, encPipe;            // encPipe: ffmpeg reports its progress here
 static int encDone, encTotal;              // frames
-static int outW, outH;                     // the biggest picture captured
+static int outW, outH;                     // the biggest picture captured, before shrinking it to save it
 static int vidW, vidH;                     // size of the video, see videoSize()
 static BOOL closeWhenDone;
 
@@ -358,6 +358,18 @@ static BOOL videoSize(int w, int h, int *vw, int *vh) {
     return TRUE;
 }
 
+// The size to save a picture of w x h: just what the video needs, never enlarged. Same fit as encode(), without the bars
+static void savedSize(int w, int h, int *sw, int *sh) {
+    int vw, vh;
+    *sw = w; *sh = h;
+    if (!videoSize(w, h, &vw, &vh)) return;
+    int fw = MulDiv(w, vh, h), fh = MulDiv(h, vw, w);
+    if (abs(fw - vw) < 4) fw = vw; else fw = min(fw, vw);
+    if (abs(fh - vh) < 4) fh = vh; else fh = min(fh, vh);
+    if (fw > w || fh > h || (w - fw < 2 && h - fh < 2)) return;     // a pixel less isn't worth the blur
+    *sw = max(fw, 1); *sh = max(fh, 1);
+}
+
 static BOOL sizeOk(void) {
     int w, h;
     if (videoSize(16, 16, &w, &h)) return TRUE;
@@ -443,9 +455,9 @@ static void setState(int s) {
     EnableWindow(ctl(ID_STOP), s == RECORDING || s == PAUSED);
     EnableWindow(ctl(ID_EVERY), choose);
     EnableWindow(ctl(ID_FPS), s != ENCODING);
-    EnableWindow(ctl(ID_SIZE), s != ENCODING);
-    EnableWindow(ctl(ID_WIDE), s != ENCODING);
-    EnableWindow(ctl(ID_HIGH), s != ENCODING);
+    EnableWindow(ctl(ID_SIZE), idle);           // the pictures are saved in this size
+    EnableWindow(ctl(ID_WIDE), idle);
+    EnableWindow(ctl(ID_HIGH), idle);
     EnableWindow(ctl(ID_SCREEN), choose);
     EnableWindow(ctl(ID_REFRESH), choose);
     EnableWindow(ctl(ID_FOLDER), idle);
@@ -887,7 +899,20 @@ static void capture(void) {
         }
     }
     if (grabbed) viewFromDC(mem, w, h);
-    SelectObject(mem, old);
+    int sw, sh;
+    savedSize(w, h, &sw, &sh);
+    if (grabbed && (sw != w || sh != h)) {      // if there's no memory for this, the full picture is saved
+        HDC to = CreateCompatibleDC(scr);
+        HBITMAP fitted = CreateCompatibleBitmap(scr, sw, sh);
+        HGDIOBJ was = SelectObject(to, fitted);
+        SetStretchBltMode(to, HALFTONE);
+        SetBrushOrgEx(to, 0, 0, NULL);
+        BOOL ok = fitted && StretchBlt(to, 0, 0, sw, sh, mem, 0, 0, w, h, SRCCOPY);
+        SelectObject(to, was); DeleteDC(to);
+        SelectObject(mem, old);
+        if (ok) { DeleteObject(bmp); bmp = fitted; } else if (fitted) DeleteObject(fitted);
+    }
+    else SelectObject(mem, old);
     if (grabbed) {
         WCHAR path[MAX_PATH + 16];
         swprintf(path, MAX_PATH + 16, L"%ls\\%06d.jpg", session, frames + 1);
@@ -994,7 +1019,6 @@ static void showEncoding(void) {
 
 static void stop(void) {
     if (!getFps()) { status(L"Video FPS must be between 1 and 240"); return; }
-    if (!sizeOk()) return;
     fps = getFps();
     KillTimer(win, TIMER_CAPTURE);
     if (!frames) { RemoveDirectoryW(session); finish(L"Nothing was captured"); return; }
