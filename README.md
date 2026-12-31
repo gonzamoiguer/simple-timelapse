@@ -24,14 +24,16 @@ I wanted a very simple timelapse app: choose how often to capture, press Rec, pr
 ## Download
 
 1. **Get the app.** Download `Timelapse.exe` from the [Releases page](https://github.com/gonzamoiguer/simple-timelapse/releases).
-2. **Get ffmpeg**, which the app uses to make the videos. Open a terminal and run:
+2. **Open `Timelapse.exe`.**
+3. **Get ffmpeg**, the free tool the app uses to make the videos. If you don't have it, the app shows you how: download [this ZIP](https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip), open it, and copy `ffmpeg.exe` from its `bin` folder to the folder where `Timelapse.exe` is.
+
+   Or, if you prefer the terminal:
 
    ```
    winget install Gyan.FFmpeg
    ```
 
-   Or put a copy of `ffmpeg.exe` in the same folder as `Timelapse.exe`.
-3. **Open `Timelapse.exe`.** If it was already open when you installed ffmpeg, reopen it.
+   The app notices it by itself, no need to reopen it. Without ffmpeg you can still capture pictures, but the video isn't made.
 
 Windows may show a "Windows protected your PC" warning because the app isn't signed. To open it anyway, click **More info**, then **Run anyway**. If you'd rather not, you can [build it yourself](#build-it-yourself).
 

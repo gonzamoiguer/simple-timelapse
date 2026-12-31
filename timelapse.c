@@ -15,24 +15,36 @@
 #define REG_PATH  L"Software\\Timelapse"
 #define THEME_PATH L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"
 #define JPG_QUALITY 95
+#define FFMPEG_ZIP L"https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"     // always the latest; ffmpeg.org links to this site
+#define FFMPEG_CMD L"winget install Gyan.FFmpeg"
 #define WM_FRAME   (WM_APP + 1)       // a decoded video frame, from the player thread
 #define WM_PLAYEND (WM_APP + 2)
 #define WM_TYPESIZE (WM_APP + 3)      // "Custom" was chosen: go to its boxes
 
 enum { ID_EVERY = 101, ID_FPS, ID_SCREEN, ID_FOLDER, ID_BROWSE, ID_MAIN, ID_STOP, ID_OPEN, ID_STATUS,
        ID_VIEW, ID_TIMELINE, ID_METER, ID_PLAY, ID_IN, ID_OUT, ID_SAVE, ID_OPEN2, ID_NEW,
-       ID_REFRESH, ID_PROGRESS, ID_SIZE, ID_WIDE, ID_BY, ID_HIGH };
+       ID_REFRESH, ID_PROGRESS, ID_SIZE, ID_WIDE, ID_BY, ID_HIGH,
+       ID_NOTICE, ID_GET, ID_HERE, ID_COPY, ID_HIDE };
 enum { TIMER_CAPTURE = 1, TIMER_ENCODE, TIMER_LIVE, TIMER_SEEK };
 enum { IDLE, RECORDING, PAUSED, ENCODING, REVIEW, TRIMMING } state = IDLE;
 
-enum { ALWAYS, SETUP, PLAYER };            // which panel a control belongs to
+enum { ALWAYS, SETUP, PLAYER, NOTICE };            // which panel a control belongs to
 enum { I_RECORD = 1, I_PLAY, I_PAUSE, I_STOP, I_START, I_END,        // drawn by drawIcon()
-       I_FOLDER = 0xED25, I_REFRESH = 0xE72C, I_SAVE = 0xE74E, I_NEW = 0xE710 };   // from the "Segoe MDL2 Assets" font
+       I_FOLDER = 0xED25, I_REFRESH = 0xE72C, I_SAVE = 0xE74E, I_NEW = 0xE710,
+       I_GET = 0xE896, I_COPY = 0xE8C8, I_HIDE = 0xE711 };   // from the "Segoe MDL2 Assets" font
 typedef struct { const WCHAR *cls, *text; int id, panel, x, y, w, h; DWORD style; int icon; } Ctl;
 #define LABEL SS_OWNERDRAW
 #define KEY   (WS_TABSTOP | BS_OWNERDRAW)
+#define NOTICE_Y 106
 static const Ctl ctls[] = {
-    { L"STATIC",   L"",               ID_VIEW,    ALWAYS,   0,   0, 480, 270, SS_OWNERDRAW },
+    // "ffmpeg not found", over the lower part of the picture. Goes before it in this list to be on top
+    { L"BUTTON",   L"DOWNLOAD ZIP",   ID_GET,     NOTICE,  16, 202, 220,  32, KEY, I_GET },
+    { L"BUTTON",   L"OPEN APP FOLDER",ID_HERE,    NOTICE, 244, 202, 220,  32, KEY, I_FOLDER },
+    { L"BUTTON",   L"Copy command",   ID_COPY,    NOTICE, 434, 240,  30,  24, KEY, I_COPY },
+    { L"BUTTON",   L"Hide",           ID_HIDE,    NOTICE, 440, 114,  24,  24, KEY, I_HIDE },
+    { L"STATIC",   L"ffmpeg not found", ID_NOTICE,NOTICE,   0, NOTICE_Y, 480, 270 - NOTICE_Y, SS_OWNERDRAW | WS_CLIPSIBLINGS },
+
+    { L"STATIC",   L"",               ID_VIEW,    ALWAYS,   0,   0, 480, 270, SS_OWNERDRAW | WS_CLIPSIBLINGS },
     { L"STATIC",   L"",               ID_METER,   ALWAYS,  16, 282, 448,  44, SS_OWNERDRAW },
 
     { L"STATIC",   L"SOURCE",         0,          SETUP,   16, 342,  60,  30, LABEL },
@@ -83,6 +95,7 @@ static HWND wins[64], target;              // windows offered in the list; the o
 static int nscreens, nwins, frames, fps;
 static BOOL noSource;                      // the chosen window can't be captured right now
 static WCHAR folder[MAX_PATH], name[64], session[MAX_PATH], ffmpeg[MAX_PATH];
+static BOOL noFfmpeg, noticeHidden;        // without ffmpeg only the pictures are saved
 static WCHAR outName[80];                  // video being written, without folder
 static HANDLE encoder, encPipe;            // encPipe: ffmpeg reports its progress here
 static int encDone, encTotal;              // frames
@@ -438,7 +451,37 @@ static void showEstimate(void) {
     if (state != IDLE) return;
     if (!getEvery())    status(L"EVERY must be between 0.1 and 86400 seconds");
     else if (!getFps()) status(L"PLAYBACK must be between 1 and 240 FPS");
-    else if (sizeOk())  status(L"Ready");
+    else if (sizeOk())  status(noFfmpeg ? L"Ready to capture pictures only (ffmpeg not found)" : L"Ready");
+}
+
+// ---- "ffmpeg not found" notice ----
+static BOOL noticeOn(void) { return noFfmpeg && !noticeHidden && state == IDLE; }
+
+static void showNotice(void) {
+    for (size_t i = 0; i < NCTLS; i++) if (ctls[i].panel == NOTICE) ShowWindow(hctl[i], noticeOn() ? SW_SHOWNA : SW_HIDE);
+    redraw(ID_VIEW);
+}
+
+static void drawNotice(HDC dc, int w, int h) {
+    int x = S(16), tw = w - 2 * x;
+    fill(dc, 0, 0, w, h, th->bg);
+    fill(dc, 0, 0, w, S(2), ORANGE);
+    write(dc, smallFont, x, S(10), tw, S(16), L"FFMPEG NOT FOUND", th->text, DT_LEFT);
+    write(dc, font, x, S(28), tw, S(18), L"You can capture pictures, but the video can't be made without it.", th->text, DT_LEFT);
+    write(dc, font, x, S(52), tw, S(18), L"1.  Download the ZIP and open it.", th->dim, DT_LEFT);
+    write(dc, font, x, S(71), tw, S(18), L"2.  Copy ffmpeg.exe from its \"bin\" folder to the app folder.", th->dim, DT_LEFT);
+    write(dc, font, x, S(134), tw - S(38), S(24), L"Advanced:  " FFMPEG_CMD, th->dim, DT_LEFT);
+}
+
+static void copyCommand(void) {
+    HGLOBAL m = GlobalAlloc(GMEM_MOVEABLE, sizeof FFMPEG_CMD);
+    if (!m) return;
+    memcpy(GlobalLock(m), FFMPEG_CMD, sizeof FFMPEG_CMD);
+    GlobalUnlock(m);
+    BOOL ok = OpenClipboard(win);
+    if (ok) { EmptyClipboard(); ok = SetClipboardData(CF_UNICODETEXT, m) != NULL; CloseClipboard(); }
+    if (!ok) GlobalFree(m);
+    status(ok ? L"Command copied. Paste it in a terminal" : L"Couldn't copy the command");
 }
 
 static void setState(int s) {
@@ -447,7 +490,7 @@ static void setState(int s) {
     state = s;
     BOOL idle = s == IDLE, choose = idle || s == PAUSED, player = s == REVIEW || s == TRIMMING;
     for (size_t i = 0; i < NCTLS; i++)
-        if (ctls[i].panel && !isCustomCtl(ctls[i].id)) ShowWindow(hctl[i], (ctls[i].panel == PLAYER) == player ? SW_SHOWNA : SW_HIDE);
+        if (ctls[i].panel && ctls[i].panel != NOTICE && !isCustomCtl(ctls[i].id)) ShowWindow(hctl[i], (ctls[i].panel == PLAYER) == player ? SW_SHOWNA : SW_HIDE);
     ShowWindow(ctl(ID_PROGRESS), s == ENCODING || s == TRIMMING ? SW_SHOWNA : SW_HIDE);
     if (s == RECORDING) setButton(ID_MAIN, L"PAUSE", I_PAUSE);
     else                setButton(ID_MAIN, s == PAUSED ? L"RESUME" : L"REC", I_RECORD);
@@ -469,7 +512,7 @@ static void setState(int s) {
     SetWindowTextW(win, s == RECORDING ? L"\u25CF Recording - " APP : s == PAUSED ? L"Paused - " APP : APP);
     if (choose || s == RECORDING) SetTimer(win, TIMER_LIVE, 1000, NULL); else KillTimer(win, TIMER_LIVE);
     showCustom();
-    redraw(ID_VIEW);
+    showNotice();
     showMeter();
 }
 
@@ -599,7 +642,7 @@ static void drawView(HDC dc, int w, int h) {
     BOOL live = state == IDLE || state == PAUSED, none = live && noSource;
     fill(dc, 0, 0, w, h, BLACK);
     if (viewBmp && !none) BitBlt(dc, (w - viewW) / 2, (h - viewH) / 2, viewW, viewH, viewDC, 0, 0, SRCCOPY);
-    if (none) write(dc, smallFont, 0, 0, w, h, L"WINDOW MINIMIZED OR CLOSED", grey, DT_CENTER);
+    if (none) write(dc, smallFont, 0, 0, w, noticeOn() ? S(NOTICE_Y) : h, L"WINDOW MINIMIZED OR CLOSED", grey, DT_CENTER);
 
     if (state == RECORDING) {                   // frame, like the tally light of a camera
         int t = S(2);
@@ -838,7 +881,7 @@ static void refreshSources(void) {
     listSources(s, keep);
 }
 
-// Looks next to the .exe first, then in PATH
+// Looks next to the .exe first, then in PATH. The PATH in the registry includes what was installed while the app is open
 static BOOL findFfmpeg(void) {
     GetModuleFileNameW(NULL, ffmpeg, MAX_PATH);
     WCHAR *slash = wcsrchr(ffmpeg, L'\\');
@@ -847,7 +890,30 @@ static BOOL findFfmpeg(void) {
         if (GetFileAttributesW(ffmpeg) != INVALID_FILE_ATTRIBUTES) return TRUE;
     }
     DWORD n = SearchPathW(NULL, L"ffmpeg.exe", NULL, MAX_PATH, ffmpeg, NULL);
-    return n > 0 && n < MAX_PATH;
+    if (n > 0 && n < MAX_PATH) return TRUE;
+    static WCHAR path[32768];
+    for (int i = 0; i < 2; i++) {
+        DWORD size = sizeof path;
+        if (RegGetValueW(i ? HKEY_LOCAL_MACHINE : HKEY_CURRENT_USER, i ? L"SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment" : L"Environment",
+                         L"Path", RRF_RT_REG_SZ, NULL, path, &size) || !*path) continue;
+        n = SearchPathW(path, L"ffmpeg.exe", NULL, MAX_PATH, ffmpeg, NULL);
+        if (n > 0 && n < MAX_PATH) return TRUE;
+    }
+    return FALSE;
+}
+
+static void checkFfmpeg(void) {
+    BOOL was = noFfmpeg;
+    noFfmpeg = !findFfmpeg();
+    if (noFfmpeg != was) { showNotice(); showEstimate(); }
+}
+
+static void openAppFolder(void) {
+    WCHAR dir[MAX_PATH];
+    GetModuleFileNameW(NULL, dir, MAX_PATH);
+    WCHAR *slash = wcsrchr(dir, L'\\');
+    if (slash) slash[1] = 0;
+    ShellExecuteW(win, L"open", dir, NULL, NULL, SW_SHOWNORMAL);
 }
 
 // ---- settings (HKCU\Software\Timelapse) ----
@@ -951,11 +1017,6 @@ static void resume(void) { if (pickSource()) record(); }
 static void start(void) {
     if (!getEvery() || !getFps() || !sizeOk()) { showEstimate(); return; }
     if (!pickSource()) return;
-    if (!findFfmpeg()) {
-        MessageBoxW(win, L"ffmpeg.exe was not found.\n\nPut ffmpeg.exe next to this app, or install it by running this in a terminal:\n\n"
-                         L"winget install Gyan.FFmpeg\n\nthen reopen the app.", APP, MB_ICONWARNING);
-        return;
-    }
     GetWindowTextW(ctl(ID_FOLDER), folder, MAX_PATH);
     SHCreateDirectoryExW(win, folder, NULL);
 
@@ -1022,6 +1083,8 @@ static void stop(void) {
     fps = getFps();
     KillTimer(win, TIMER_CAPTURE);
     if (!frames) { RemoveDirectoryW(session); finish(L"Nothing was captured"); return; }
+    checkFfmpeg();
+    if (noFfmpeg) { noticeHidden = FALSE; finish(L"Pictures saved. The video wasn't made: ffmpeg not found"); return; }
     videoSize(outW, outH, &vidW, &vidH);
     wcscpy(outName, name);
     if (!encode(0, frames)) { closeWhenDone = FALSE; finish(L"Couldn't run ffmpeg. The images are safe in the folder."); return; }
@@ -1162,6 +1225,10 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         case ID_OUT:  setTrim(TRUE); break;
         case ID_SAVE: saveTrim(); break;
         case ID_NEW:  newRecording(); break;
+        case ID_GET:  ShellExecuteW(h, L"open", FFMPEG_ZIP, NULL, NULL, SW_SHOWNORMAL); break;
+        case ID_HERE: openAppFolder(); break;
+        case ID_COPY: copyCommand(); break;
+        case ID_HIDE: noticeHidden = TRUE; showNotice(); SetFocus(ctl(ID_MAIN)); break;
         case ID_MAIN: state == IDLE ? start() : state == PAUSED ? resume() : pause(); break;
         case ID_STOP: stop(); break;
         case ID_OPEN: case ID_OPEN2:
@@ -1174,7 +1241,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_TIMER:
         if (w == TIMER_CAPTURE && state == RECORDING) capture();
         if (w == TIMER_ENCODE && (state == ENCODING || state == TRIMMING)) checkEncoder();
-        if (w == TIMER_LIVE) { liveView(); if (state == RECORDING) showMeter(); }
+        if (w == TIMER_LIVE) { if (noFfmpeg) checkFfmpeg(); liveView(); if (state == RECORDING) showMeter(); }
         if (w == TIMER_SEEK) { KillTimer(h, TIMER_SEEK); if (state >= REVIEW) viewFrame(cur); }
         return 0;
     case WM_FRAME: {
@@ -1219,6 +1286,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         SelectObject(mem, bmp);
         if (d->CtlType == ODT_BUTTON) drawKey(mem, dw, dh, d);
         else if (w == ID_VIEW) drawView(mem, dw, dh);
+        else if (w == ID_NOTICE) drawNotice(mem, dw, dh);
         else if (w == ID_METER) drawMeter(mem, dw, dh);
         else if (w == ID_PROGRESS) drawProgress(mem, dw, dh);
         else if (w == ID_TIMELINE) drawTimeline(mem, dw, dh);
@@ -1268,6 +1336,11 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (state == ENCODING || state == TRIMMING) { closeWhenDone = TRUE; showEncoding(); return 0; }
         if (state == RECORDING || state == PAUSED) {
             if (state == RECORDING) pause();
+            checkFfmpeg();
+            if (noFfmpeg) {
+                if (MessageBoxW(h, L"Stop recording and close?\n\nThe pictures are kept, but the video can't be made without ffmpeg.", APP, MB_OKCANCEL | MB_ICONQUESTION) == IDOK) DestroyWindow(h);
+                return 0;
+            }
             int r = MessageBoxW(h, L"Make the video before closing?\n\n(The images are kept either way.)", APP, MB_YESNOCANCEL | MB_ICONQUESTION);
             if (r == IDCANCEL) return 0;
             if (r == IDYES) {
@@ -1343,6 +1416,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR args, int show) {
     int size = *last ? (int)SendMessageW(ctl(ID_SIZE), CB_FINDSTRINGEXACT, -1, (LPARAM)last) : 0;
     SendMessageW(ctl(ID_SIZE), CB_SETCURSEL, max(size, 0), 0);
     loadSetting(ID_FOLDER, L"folder", def);
+    noFfmpeg = !findFfmpeg();
     setState(IDLE);
     showEstimate();
     liveView();
